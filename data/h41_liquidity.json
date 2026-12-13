@@ -1,6 +1,6 @@
 {
   "schema": "g8-h41-liquidity-v1",
-  "generated_at": "2026-12-12T22:00:41Z",
+  "generated_at": "2026-12-13T22:00:54Z",
   "as_of": "2026-12-14",
   "source": "FRED",
   "series": {
@@ -16300,10 +16300,6 @@
       "id": "IORB",
       "observations": [
         {
-          "date": "2021-12-11",
-          "value": 0.15
-        },
-        {
           "date": "2021-12-12",
           "value": 0.15
         },
@@ -23621,7 +23617,7 @@
         }
       ],
       "last_date": "2026-12-14",
-      "n": 1830
+      "n": 1829
     },
     "WMTSECL1": {
       "id": "WMTSECL1",
