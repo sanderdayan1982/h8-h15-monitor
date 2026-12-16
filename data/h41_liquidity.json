@@ -1,7 +1,7 @@
 {
   "schema": "g8-h41-liquidity-v1",
-  "generated_at": "2026-12-16T20:13:18Z",
-  "as_of": "2026-12-16",
+  "generated_at": "2026-12-16T22:00:59Z",
+  "as_of": "2026-12-17",
   "source": "FRED",
   "series": {
     "WALCL": {
@@ -23618,10 +23618,14 @@
         {
           "date": "2026-12-16",
           "value": 4.15
+        },
+        {
+          "date": "2026-12-17",
+          "value": 4.15
         }
       ],
-      "last_date": "2026-12-16",
-      "n": 1828
+      "last_date": "2026-12-17",
+      "n": 1829
     },
     "WMTSECL1": {
       "id": "WMTSECL1",
