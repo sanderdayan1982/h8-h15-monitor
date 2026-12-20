@@ -354,10 +354,15 @@ if(hasChg("CI")){valid++;if(ciC<-0.1)red++;else if(ciC>0)grn++;}
 /* v2.1 AUDIT FIX (M3): Bank Credit puntúa simétrico (antes solo sumaba verde) */
 if(hasChg("BC")){valid++;if(bcC>0)grn++;else if(bcC<-0.1)red++;}
 var sc,si,st,sd2;
+/* T20DIC-H8 (20-dic-2026): el texto de detalle describe las series REALES. Antes el verde decía
+   que los préstamos estaban contenidos aunque Borrowings marcara RISING FAST. La regla de conteo (≥3 verdes / ≥3 rojos)
+   no cambia; si hay series en rojo dentro de un verde, se nombran y el verde lleva aviso. */
+var redNames=alerts.filter(function(a){return ["CONTRACTING","WEAK","WEAKENING","RISING FAST"].indexOf(a.s)!==-1;}).map(function(a){return a.l+" "+a.s;});
+var redTxt=redNames.length?" · ⚠ en rojo: "+redNames.join(", "):"";
 if(valid<3){sc="var(--t2)";si="⚪";st="H.8: NO SIGNAL — Insufficient Data";sd2="Only "+valid+"/5 series loaded — signal suppressed";}
-else if(red>=3){sc="var(--red)";si="🔴";st="H.8: RED — Credit Contraction";sd2="Loans weakening, deposits pressured, borrowings elevated · "+valid+"/5 series";}
-else if(grn>=3){sc="var(--green)";si="🟢";st="H.8: GREEN — Healthy Transmission";sd2="Credit expanding, deposits stable, borrowings contained · "+valid+"/5 series";}
-else{sc="var(--amber)";si="🟡";st="H.8: YELLOW — Mixed Conditions";sd2="Some series diverging — watch direction · "+valid+"/5 series";}
+else if(red>=3){sc="var(--red)";si="🔴";st="H.8: RED — Credit Contraction";sd2=red+" rojas / "+grn+" verdes de "+valid+"/5 series"+redTxt;}
+else if(grn>=3){sc="var(--green)";si="🟢";st=redNames.length?"H.8: GREEN — Healthy Transmission (con aviso)":"H.8: GREEN — Healthy Transmission";sd2=grn+" verdes / "+red+" rojas de "+valid+"/5 series"+redTxt;}
+else{sc="var(--amber)";si="🟡";st="H.8: YELLOW — Mixed Conditions";sd2=grn+" verdes / "+red+" rojas de "+valid+"/5 series — vigilar dirección"+redTxt;}
 var el=document.getElementById("h8Sig");el.style.background=sc+"11";el.style.borderBottom="1px solid "+sc+"44";el.innerHTML='<span class="sig-icon">'+si+'</span><div><div class="sig-label" style="color:'+sc+'">'+st+'</div><div class="sig-detail">'+sd2+'</div></div>';}
 
 function renderH15(){var rM={FF:H15.FF,TB3:H15.TB3,T2Y:H15.T2Y,T10Y:H15.T10Y},rN={FF:"Fed Funds",TB3:"3M T-Bill",T2Y:"2Y Treasury",T10Y:"10Y Treasury"},rC={FF:"#fdb813",TB3:"#22c55e",T2Y:"#8b5cf6",T10Y:"#f43f5e"},rI={FF:"h15FF",TB3:"h15TB3",T2Y:"h15T2Y",T10Y:"h15T10Y"},rD={FF:"h15FFd",TB3:"h15TB3d",T2Y:"h15T2Yd",T10Y:"h15T10Yd"},rW={FF:"wrapH15FF",TB3:"wrapH15TB3",T2Y:"wrapH15T2Y",T10Y:"wrapH15T10Y"};

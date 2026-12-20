@@ -466,7 +466,10 @@ async function fetchH41Json(){
     try{
       var json=await tryFetch(H41_JSON_URL, 30000);
       if(!json||json.schema!=="g8-h41-liquidity-v1"||!json.series) throw new Error("JSON inválido");
-      log("  \u2713 h41_liquidity as_of="+(json.as_of||"?")+(attempt>0?" r"+attempt:""), "ok");
+      /* T20DIC-H8: el as_of del JSON es la fecha MÁXIMA de todas las series (IORB trae fechas futuras);
+         la fecha de la semana H.4.1 es la de WALCL. */
+      var h41Week=(json.series&&json.series.WALCL&&json.series.WALCL.last_date)||"?";
+      log("  \u2713 h41_liquidity semana H.4.1="+h41Week+" (as_of JSON="+(json.as_of||"?")+")"+(attempt>0?" r"+attempt:""), "ok");
       return json;
     }catch(e){
       lastErr=e;
@@ -698,7 +701,8 @@ function computeWeeklyChanges(){
 
 function last(arr){return arr.length?arr[arr.length-1]:null;}
 function fmtB(v){return v>=1000?"$"+(v/1000).toFixed(2)+"T":"$"+v.toFixed(0)+"B";}
-function fmtM(v){return v>=1000000?"$"+(v/1000000).toFixed(2)+"T":v>=1000?"$"+(v/1000).toFixed(0)+"B":"$"+v.toFixed(0)+"M";}
+/* T20DIC-H8: 3 decimales en billones para que un valor bajo umbral (2,9957T < 3,0T) no se lea "$3.00T". */
+function fmtM(v){return v>=1000000?"$"+(v/1000000).toFixed(3)+"T":v>=1000?"$"+(v/1000).toFixed(0)+"B":"$"+v.toFixed(0)+"M";}
 function fmtPct(v){return(v>=0?"+":"")+v.toFixed(2)+"%";}
 
 /* ═══════════════════════════════════════════════════════════
