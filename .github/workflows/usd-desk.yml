@@ -10,6 +10,11 @@ on:
     - cron: "50 21 * * 1-5"
     - cron: "15 23 * * 1-5"
   workflow_dispatch:
+    inputs:
+      accept_loss:
+        description: "Only if the source officially withdrew a value: write the reason. It stays recorded on the page."
+        required: false
+        default: ""
 permissions:
   contents: write
 concurrency:
@@ -25,7 +30,9 @@ jobs:
         with:
           python-version: "3.11"
       - run: python test/test_usd_desk.py
-      - run: python engine/usd_desk.py
+      - env:
+          REASON: ${{ inputs.accept_loss }}
+        run: python engine/usd_desk.py ${REASON:+--accept-loss "$REASON"}
       - name: Publish if there is something new
         run: |
           if [ -z "$(git status --porcelain data/usd_liquidity_desk.json)" ]; then echo "nothing new"; exit 0; fi

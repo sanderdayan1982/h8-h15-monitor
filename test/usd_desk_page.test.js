@@ -104,3 +104,19 @@ test("published checks: six, all inside tolerance", () => {
   assert.equal(D.checks.length, 6);
   D.checks.forEach((c) => assert.ok(c.max <= c.tolerance, c.name));
 });
+test("coverage and persistence", () => {
+  const f = copy(), R = P.reading(f, T0);
+  assert.deepEqual(P.coverage(R), { price: "3 of 3", facility: "3 of 3", full: true });
+  f.stress.history = [["a", "WATCH"], ["b", R.state], ["c", R.state]];
+  assert.deepEqual(P.persistence(f, R), { sessions: 2, before: "WATCH" });
+  f.status.find((s) => s.id === "EFFR").late = f.status.find((s) => s.id === "EFFR").due = "2026-01-01T00:00:00Z";
+  const L = P.reading(f, T0);
+  assert.equal(P.coverage(L).price, "2 of 3");
+  assert.match(P.headline(f, L, D.momentum.find((m) => m.id === "WRBWFRBL")), /Not all gauges have data/);
+  f.stress.history = [["a", "WATCH"]];
+  assert.equal(P.persistence(f, R), null);
+});
+test("the repo series is not called Standing Repo Facility before July 2021", () => {
+  assert.doesNotMatch(html, /<h3>Standing Repo Facility/);
+  assert.doesNotMatch(js, /Standing Repo Facility/);
+});

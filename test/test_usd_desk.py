@@ -233,15 +233,103 @@ class AuditAstra(unittest.TestCase):
     def test_gdp_is_not_used_before_it_is_published(self):
         a = build()["adequacy"]["gdp"]
         r = copy.deepcopy(W)
-        r["GDP"]["2026-10-01"] = 40_000_000
-        b = build(r)["adequacy"]["gdp"]
-        self.assertEqual((a["value"], a["denominator_as_of"]), (b["value"], b["denominator_as_of"]))
+        r["GDP"]["2026-07-01"] = 60_000_000             # published on 29 October 2026
+        doc = build(r)
+        col = dict(zip(doc["weekly"]["dates"], doc["adequacy"]["gdp"]["col"]))
+        self.assertAlmostEqual(col["2026-10-28"], 100 * W["WRBWFRBL"]["2026-10-28"] / 30_000_000, places=3)
+        self.assertAlmostEqual(col["2026-11-04"], 100 * W["WRBWFRBL"]["2026-11-04"] / 60_000_000, places=3)
+        self.assertNotEqual(a["value"], doc["adequacy"]["gdp"]["value"])
 
     def test_later_facility_use_is_shown_but_not_judged(self):
         r = copy.deepcopy(W)
         r["RPONTTLD"]["2026-12-24"] = 20_000
         s = build(r)["stress"]
         self.assertEqual((s["as_of"], s["later"][0]["value"]), ("2026-12-23", 20_000))
+
+
+class SecondAudit(unittest.TestCase):
+    """One test for each fault reproduced in the regression audit of v3.1."""
+
+    def tight(self):
+        r = copy.deepcopy(W)
+        for s in ("SOFR", "SOFR99"):
+            r[s]["2026-12-22"] = r[s]["2026-12-23"] = 4.85
+        return r
+
+    def test_r1_losing_the_last_rate_does_not_turn_an_alert_into_normal(self):
+        r = self.tight()
+        old = build(r)
+        self.assertEqual((old["stress"]["state"], old["stress"]["as_of"]), ("TIGHTENING", "2026-12-23"))
+        for ids in (("SOFR", "SOFR99"), ("SOFR99",), ("RPONTTLD",), ("SOFRVOL",)):
+            with self.assertRaises(U.DeskError, msg=ids):
+                build(without(copy.deepcopy(r), ids, "2026-12-23"), old=old)
+        self.assertEqual(U.substance(build(r, old=old)), U.substance(old))
+
+    def test_r1_losing_a_past_session_is_rejected_too(self):
+        r = self.tight()
+        old = build(r)
+        with self.assertRaisesRegex(U.DeskError, "disappeared"):
+            build(without(copy.deepcopy(r), ("SOFR",), "2026-12-22", "2026-12-22"), old=old)
+
+    def test_r1_official_withdrawal_needs_a_reason_and_is_recorded(self):
+        r = self.tight()
+        old = build(r)
+        r = without(r, ("SOFR", "SOFR99"), "2026-12-23")
+        doc = U.build(r, NOW, old, lambda u: CAL, accept="withdrawn by the New York Fed")
+        self.assertEqual(doc["accepted_losses"][0]["reason"], "withdrawn by the New York Fed")
+
+    def test_r2_impossible_dates(self):
+        for s, d in (("SOFR", "2026-12-27"), ("SOFR", "2026-12-25"), ("SOFR", "2026-12-24"), ("EFFR", "2026-12-28"), ("RPONTTLD", "2026-12-28"),
+                     ("WALCL", "2026-12-30"), ("WALCL", "2026-12-17"), ("IORB", "2027-02-01"), ("GDP", "2026-10-01"), ("GDP", "2026-08-01")):
+            r = copy.deepcopy(W)
+            r[s][d] = next(iter(r[s].values()))
+            with self.assertRaisesRegex(U.DeskError, "impossible date", msg=(s, d)):
+                build(r)
+
+    def test_r2_announced_policy_rate_is_accepted_and_not_used_early(self):
+        r = copy.deepcopy(W)
+        r["IORB"]["2026-12-30"] = 3.90
+        doc = build(r)
+        self.assertEqual(doc["stress"]["as_of"], "2026-12-23")
+        self.assertEqual(doc["stress"]["state"], build()["stress"]["state"])
+
+    def test_r3_third_quarter_of_2025_waits_for_its_real_release(self):
+        self.assertEqual(U.FIRST_GDP["2025-07-01"], "2025-12-23")
+        r = copy.deepcopy(W)
+        r["GDP"]["2025-07-01"] = 60_000_000
+        doc = build(r)
+        col = dict(zip(doc["weekly"]["dates"], doc["adequacy"]["gdp"]["col"]))
+        for d, gdp in (("2025-11-05", 30_000_000), ("2025-12-17", 30_000_000), ("2025-12-24", 60_000_000)):
+            self.assertAlmostEqual(col[d], 100 * W["WRBWFRBL"][d] / gdp, places=3)
+
+    def test_r3_a_new_quarter_counts_from_the_day_it_is_seen(self):
+        r = copy.deepcopy(W)
+        r["GDP"]["2026-10-01"] = 40_000_000
+        for s in ("SOFR", "SOFR99"):
+            self.assertIn("2026-12-23", r[s])
+        now = datetime(2027, 1, 28, 15, tzinfo=timezone.utc)
+        doc = build(r, now=now)
+        self.assertEqual(doc["gdp_first"], {"2026-10-01": "2027-01-28"})
+        again = build(r, now=now + timedelta(5), old=doc)
+        self.assertEqual(again["gdp_first"], {"2026-10-01": "2027-01-28"})
+        self.assertEqual(again["adequacy"]["gdp"]["denominator_as_of"], "2026-07-01")
+
+    def test_r4_name_before_the_standing_facility_existed(self):
+        self.assertNotIn("Standing", U.S["RPONTTLD"][0] + str([g[1] for g in U.GAUGES]))
+
+    def test_next_gdp_is_an_estimate_on_a_business_day(self):
+        x = next(s for s in build()["status"] if s["id"] == "GDP")
+        self.assertTrue(x["est"])
+        self.assertEqual(x["due"][:10], "2027-01-29")
+
+    def test_juneteenth_exists_since_2022(self):
+        self.assertTrue(U.is_bd(date(2020, 6, 19)))
+        self.assertFalse(U.is_bd(date(2023, 6, 19)))
+
+    def test_fed_funds_trades_on_good_friday(self):
+        have = {"2026-04-02", "2026-04-06"}
+        self.assertIsNone(U.gap(date(2026, 4, 2), date(2026, 4, 6), have))
+        self.assertEqual(U.gap(date(2026, 4, 2), date(2026, 4, 6), have, repo=False), date(2026, 4, 3))
 
 
 class Dates(unittest.TestCase):

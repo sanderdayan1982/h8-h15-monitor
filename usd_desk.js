@@ -12,6 +12,7 @@ var LEGEND = {O: "Daily", W: "Weekly", H8: "Weekly", Q: "Quarterly", D: "Daily",
 /* ── formats ── */
 function ok(v) { return typeof v === "number" && isFinite(v); }
 function f(v, d) { return Math.abs(v).toFixed(d).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return "&#" + c.charCodeAt(0) + ";"; }); }
 function neg0(v, d) { return Number(Math.abs(v).toFixed(d)) === 0; }
 function sgn(v, d, unit) { if (!ok(v)) return "—"; return (neg0(v, d) ? "" : v < 0 ? MIN : "+") + f(v, d) + (unit || ""); }
 function bn(v, d) { return sgn(v / 1000, d == null ? 1 : d); }
@@ -82,6 +83,17 @@ function conditions(D, R) {
     return s;
   });
 }
+/* How many gauges take part in each family, and how long the published state has lasted. */
+function coverage(R) {
+  var n = function (f) { var g = R.gauges.filter(function (x) { return x.family === f; }); return g.filter(function (x) { return x.state !== "NO DATA"; }).length + " of " + g.length; };
+  return {price: n("price"), facility: n("facility"), full: R.gauges.every(function (x) { return x.state !== "NO DATA"; })};
+}
+function persistence(D, R) {
+  var h = D.stress.history, i = h.length - 1;
+  if (!h.length || h[i][1] !== R.state) return null;
+  while (i >= 0 && h[i][1] === R.state) i--;
+  return {sessions: h.length - 1 - i, before: i >= 0 ? h[i][1] : null};
+}
 /* One sentence with what is known, and nothing else. */
 function headline(D, R, m) {
   var a = D.attribution["1"], w = reservesWord(m), t = movers(a, 1)[0];
@@ -89,9 +101,10 @@ function headline(D, R, m) {
     "Reserves " + (w.word === "FALLING" ? "fell" : "rose") + " in the week" + (t.effect * a.reserves > 0 ? ". Main driver: " + t.name + "." : ".");
   var second = {NORMAL: "Dollar funding is normal.", WATCH: "One funding gauge is unusual.", TIGHTENING: "Dollar funding is tightening.",
     "FUNDING STRESS": "There is dollar funding stress.", "SEVERE STRESS": "There is severe dollar funding stress.", INCOMPLETE: "There is no funding reading: data is missing."}[R.state];
+  if (R.state !== "INCOMPLETE" && !coverage(R).full) second += " Not all gauges have data.";
   return first + " " + second + " Offshore dollars are read in XCCY. This page gives no dollar direction.";
 }
-var API = {stressState: stressState, reading: reading, headline: headline, ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, reservesWord: reservesWord, movers: movers, conditions: conditions, day: day};
+var API = {stressState: stressState, reading: reading, headline: headline, coverage: coverage, persistence: persistence, ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, reservesWord: reservesWord, movers: movers, conditions: conditions, day: day};
 if (typeof module === "object" && module.exports) { module.exports = API; return; }
 
 /* ── chart ── */
@@ -187,8 +200,10 @@ function paint(D, R) {
   /* 05 */
   var dl = DY.dates.length - 1;
   while (dl > 0 && !ok(DY.cols.disp[dl])) dl--;
+  var cov = coverage(R), per = persistence(D, R);
   $("stress").innerHTML = "<h3>Funding state</h3><div class=\"sub\">Common date of the reading: " + day(st.as_of) + '</div><div class="a" style="margin:12px 0">' + chip(R.state) + "</div><p>" + (inc ? "Current data is missing. No reading." : hot.length ? "Unusual now: " + hot.map(function (g) { return "<b>" + g.name + "</b>"; }).join(", ") + "." : "No gauge is unusual.") + offText + near.map(function (g) { return " <b>" + g.name + "</b> is high for its three years (percentile " + f(g.pct3y, 0) + ")."; }).join("") + (st.calendar ? " " + st.calendar + ": pressure around this date is usual." : "") + "</p>" +
     st.later.map(function (x) { return '<p style="margin-top:8px">After that date, not judged yet: <b>' + x.name + "</b> " + day(x.date) + ', <b class="num">' + usd(x.value) + "</b>.</p>"; }).join("") +
+    '<p style="margin-top:8px">Gauges with data: prices <b class="num">' + cov.price + '</b>, facilities <b class="num">' + cov.facility + "</b>." + (per ? " This state has lasted <b class=\"num\">" + (per.before ? "" : "over ") + per.sessions + " session" + (per.sessions === 1 ? "" : "s") + "</b>" + (per.before ? "; before it, " + per.before : "") + "." : "") + "</p>" +
     '<p style="margin-top:8px">SOFR volume <b class="num">' + usd(DY.cols.vol[dl]) + '</b>. Spread between the dearest and cheapest 1% of trades <b class="num">' + f(DY.cols.disp[dl], 0) + " bp</b>.</p>";
   var cnt = {}; st.history.forEach(function (h) { cnt[h[1]] = (cnt[h[1]] || 0) + 1; });
   $("strip").innerHTML = '<div class="strip">' + st.history.map(function (h) { return '<span title="' + day(h[0]) + ": " + h[1] + '" style="background:' + STRIP[h[1]] + '"></span>'; }).join("") + '</div><div style="display:flex;justify-content:space-between;color:var(--t3);font-size:15.5px;margin-top:5px"><span>' + day(st.history[0][0]) + "</span><span>" + day(st.history[st.history.length - 1][0]) + '</span></div><div class="key">' + Object.keys(STRIP).filter(function (k) { return cnt[k]; }).map(function (k) { return '<span><i style="height:12px;vertical-align:-1px;background:' + STRIP[k] + '"></i>' + k + " " + cnt[k] + "</span>"; }).join("") + "</div>";
@@ -199,7 +214,7 @@ function paint(D, R) {
   var dc = DY.cols, dB = function (k) { return dc[k].map(function (v) { return ok(v) ? v / 1e3 : v; }); };
   chart("c_sofr", {label: "SOFR and EFFR against IORB", dates: DY.dates, fmt: fbp, zero: 1, series: [{name: "SOFR − IORB", color: BLUE, v: dc.sofr_iorb}, {name: "EFFR − IORB", color: ORANGE, v: dc.effr_iorb}]});
   chart("c_tail", {label: "Repo tail", dates: DY.dates, fmt: fbp, zero: 1, series: [{name: "Tail", color: BLUE, v: dc.tail}]});
-  chart("c_srf", {label: "Standing Repo Facility", dates: DY.dates, fmt: fB, zero: 1, series: [{name: "Take-up", color: BLUE, v: dB("srf")}]});
+  chart("c_srf", {label: "Fed overnight repo operations", dates: DY.dates, fmt: fB, zero: 1, series: [{name: "Take-up", color: BLUE, v: dB("srf")}]});
   chart("c_fac", {label: "Primary credit and swap lines", dates: dates, fmt: fB, zero: 1, series: [{name: "Primary credit", color: BLUE, v: B("WLCFLPCL")}, {name: "Dollar swap lines", color: ORANGE, v: B("SWPT")}]});
 
   /* 06 */
@@ -234,12 +249,13 @@ function paint(D, R) {
   /* 11 */
   $("checks").innerHTML = "<thead>" + row([th("Line checked"), th("Against"), th("Weeks", 1), th("Largest difference ever", 1), th("This week", 1)]) + "</thead><tbody>" + D.checks.map(function (c) { return row([td(c.name), td(c.lines), td(f(c.weeks, 0), 1), td("$" + f(c.max, 0) + "M", 1), td("$" + f(c.last, 0) + "M", 1)]); }).join("") + "</tbody>";
   $("rev").innerHTML = D.revision_log.length ? D.revision_log.slice(0, 6).map(function (r) { var x = r.items[0]; return "<p>Seen " + day(r.seen) + ": <b>" + r.n + "</b> past value" + (r.n > 1 ? "s" : "") + " changed. " + x.series + " " + day(x.date) + ": $" + f(x.old, 0) + "M → $" + f(x.new, 0) + "M.</p>"; }).join("") : '<p style="margin-top:6px">None since this file was first published. When the Fed changes a past value, it is listed here.</p>';
+  $("rev").innerHTML += (D.accepted_losses || []).slice(0, 4).map(function (x) { return "<p>" + day(x.seen) + ", value withdrawn by its source: " + esc(x.what) + ". Reason: " + esc(x.reason) + ".</p>"; }).join("");
   $("foot").textContent = "Engine v" + D.version + " · file built " + tz(D.generated_at) + " Malabo · sources: Federal Reserve H.4.1 and H.8, New York Fed and BEA, through FRED · context only, VOTE 0.";
 }
 function tz(iso) { return new Date(iso).toLocaleString("en-GB", {timeZone: "Africa/Malabo", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}); }
 function health(D, R, t) {
   var c = {FRESH: 0, DUE: 0, LATE: 0};
-  $("stat").innerHTML = "<thead>" + row([th("Series"), th("FRED code"), th("Source"), th("Frequency"), th("Basis"), th("Latest", 1), th("Date", 1), th("Next one due (Malabo)", 1), th("State")]) + "</thead><tbody>" + D.status.map(function (s) { var x = R.status[s.id]; c[x]++; return row([td(s.name), td(s.id), td(s.source), td(LEGEND[s.freq]), td(s.basis), td(s.unit === "pct" ? s.value.toFixed(2) + "%" : usd(s.value), 1), td(day(s.last), 1), td(tz(s.due), 1), td(chip(x))]); }).join("") + "</tbody>";
+  $("stat").innerHTML = "<thead>" + row([th("Series"), th("FRED code"), th("Source"), th("Frequency"), th("Basis"), th("Latest", 1), th("Date", 1), th("Next one due (Malabo)", 1), th("State")]) + "</thead><tbody>" + D.status.map(function (s) { var x = R.status[s.id]; c[x]++; return row([td(s.name), td(s.id), td(s.source), td(LEGEND[s.freq]), td(s.basis), td(s.unit === "pct" ? s.value.toFixed(2) + "%" : usd(s.value), 1), td(day(s.last), 1), td(s.est ? tz(s.due).replace(/,? \d\d:\d\d$/, "") + '<span class="est">EST</span>' : tz(s.due), 1), td(chip(x))]); }).join("") + "</tbody>";
   $("health").innerHTML = "Data: <b>" + c.FRESH + " fresh</b>" + (c.DUE ? " · <b class=\"s1\">" + c.DUE + " due</b>" : "") + (c.LATE ? " · <b class=\"s3\">" + c.LATE + " late</b>" : "");
   $("latebox").hidden = !c.LATE;
   var nx = D.next_release; if (nx) { var ms = Date.parse(nx.at) - t, h = Math.floor(ms / 36e5); $("next").innerHTML = tz(nx.at) + " Malabo" + (ms > 0 ? " (in " + (h >= 48 ? Math.floor(h / 24) + " days" : h + "h " + Math.floor(ms % 36e5 / 6e4) + "m") + ")" : " (time passed, waiting for the file)") + (nx.official ? "" : '<span class="est">EST</span>'); }

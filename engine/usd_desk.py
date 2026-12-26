@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""USD Liquidity Desk (H.4.1) engine v3.1.
+"""USD Liquidity Desk (H.4.1) engine v3.2.
 
 Rules: docs/USD_LIQUIDITY_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
 
@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-VERSION = "3.1"
+VERSION = "3.2"
 SCHEMA = "usd-liquidity-desk-v1"
 CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=%s&cosd=%s"
 CAL_URL = "https://fred.stlouisfed.org/releases/calendar?rid=20&vs=%s&ve=%s&view=week"
@@ -67,7 +67,7 @@ S = {
     "DPSACBW027SBOG": ("Commercial bank deposits", "H8", "Wednesday level, SA", 1000, "H.8"),
     "GDP": ("Nominal GDP", "Q", "Quarterly, annual rate, SA", 1000, "BEA"),
     "RRPONTTLD": ("ON RRP facility", "O", "Daily operation", 1000, "NY Fed"),
-    "RPONTTLD": ("Standing Repo Facility", "O", "Daily operation", 1000, "NY Fed"),
+    "RPONTTLD": ("Fed overnight repo operations", "O", "Daily operation", 1000, "NY Fed"),
     "SOFR": ("SOFR", "D", "Daily rate", None, "NY Fed"),
     "SOFR99": ("SOFR 99th percentile", "D", "Daily rate", None, "NY Fed"),
     "SOFR1": ("SOFR 1st percentile", "D", "Daily rate", None, "NY Fed"),
@@ -75,6 +75,22 @@ S = {
     "EFFR": ("Effective fed funds rate", "D", "Daily rate", None, "NY Fed"),
     "IORB": ("Interest on reserve balances", "P", "Policy rate", None, "Fed Board"),
     "DFEDTARU": ("Fed target range, top", "P", "Policy rate", None, "FOMC"),
+}
+# Day each quarter of GDP was first published (ALFRED vintages). Three came late: 2018 Q4, 2025 Q3 and 2025 Q4.
+FIRST_GDP = {
+    "2014-07-01": "2014-10-30", "2014-10-01": "2015-01-30", "2015-01-01": "2015-04-29", "2015-04-01": "2015-07-30",
+    "2015-07-01": "2015-10-29", "2015-10-01": "2016-01-29", "2016-01-01": "2016-04-28", "2016-04-01": "2016-07-29",
+    "2016-07-01": "2016-10-28", "2016-10-01": "2017-01-27", "2017-01-01": "2017-04-28", "2017-04-01": "2017-07-28",
+    "2017-07-01": "2017-10-27", "2017-10-01": "2018-01-26", "2018-01-01": "2018-04-27", "2018-04-01": "2018-07-27",
+    "2018-07-01": "2018-10-26", "2018-10-01": "2019-02-28", "2019-01-01": "2019-04-26", "2019-04-01": "2019-07-26",
+    "2019-07-01": "2019-10-30", "2019-10-01": "2020-01-30", "2020-01-01": "2020-04-29", "2020-04-01": "2020-07-30",
+    "2020-07-01": "2020-10-29", "2020-10-01": "2021-01-28", "2021-01-01": "2021-04-29", "2021-04-01": "2021-07-29",
+    "2021-07-01": "2021-10-28", "2021-10-01": "2022-01-27", "2022-01-01": "2022-04-28", "2022-04-01": "2022-07-28",
+    "2022-07-01": "2022-10-27", "2022-10-01": "2023-01-26", "2023-01-01": "2023-04-27", "2023-04-01": "2023-07-27",
+    "2023-07-01": "2023-10-26", "2023-10-01": "2024-01-25", "2024-01-01": "2024-04-25", "2024-04-01": "2024-07-25",
+    "2024-07-01": "2024-10-30", "2024-10-01": "2025-01-30", "2025-01-01": "2025-04-30", "2025-04-01": "2025-07-30",
+    "2025-07-01": "2025-12-23", "2025-10-01": "2026-02-20", "2026-01-01": "2026-04-30", "2026-04-01": "2026-07-30",
+    "2026-07-01": "2026-10-29",
 }
 IOER = "IOER"  # predecessor of IORB, ended 28-Jul-2021; history only
 
@@ -140,7 +156,9 @@ def nth(y, m, wd, n):
 
 def holidays(y):
     last_may = date(y, 5, 31)
-    raw = [date(y, 1, 1), date(y, 6, 19), date(y, 7, 4), date(y, 11, 11), date(y, 12, 25)]
+    raw = [date(y, 1, 1), date(y, 7, 4), date(y, 11, 11), date(y, 12, 25)]
+    if y >= 2022:                                    # Juneteenth; its first year, 2021, fell on a Saturday
+        raw.append(date(y, 6, 19))
     # Federal Reserve Banks: a Sunday holiday moves to Monday; a Saturday holiday does not move.
     h = {d + timedelta(1) if d.weekday() == 6 else d for d in raw}
     h |= {nth(y, 1, 0, 3), nth(y, 2, 0, 3), last_may - timedelta(last_may.weekday()), nth(y, 9, 0, 1),
@@ -170,11 +188,11 @@ def may_close(d):
             or (d.weekday() == 4 and (sat.month, sat.day) in ((7, 4), (12, 25), (6, 19))))
 
 
-def gap(first, last, have):
-    """First session missing between two dates, both included; None if the run is complete."""
+def gap(first, last, have, repo=True):
+    """First session missing between two dates, both included; None if complete. Only repo has its own closures."""
     d = first
     while d <= last:
-        if is_bd(d) and not may_close(d) and d.isoformat() not in have:
+        if is_bd(d) and not (repo and may_close(d)) and d.isoformat() not in have:
             return d
         d += timedelta(1)
     return None
@@ -241,6 +259,7 @@ def freshness(freq, last, now, rel):
     elif freq == "Q":
         q_end = (last.replace(day=1) + timedelta(100)).replace(day=1)
         r = (q_end + timedelta(93)).replace(day=1) + timedelta(29)
+        r = r if is_bd(r) else add_bd(r, -1)         # estimate: BEA publishes around the 30th
         due, grace = at_ny(r, 8, 30), at_ny(r + timedelta(10), 8, 30)
     elif freq == "D":
         r = add_bd(add_bd(last, 1), 1)               # rate of day T is published on T+1
@@ -397,7 +416,7 @@ GAUGES = [
     ("sofr_iorb", "SOFR − IORB", "price", "D", "bp", (">", 0), ("SOFR", "IORB")),
     ("tail", "SOFR 99th pct − top of Fed range", "price", "D", "bp", (">", 0), ("SOFR99", "DFEDTARU")),
     ("effr_iorb", "EFFR − IORB", "price", "D", "bp", (">=", 0), ("EFFR", "IORB")),
-    ("srf", "Standing Repo Facility", "facility", "D", "usd", (">=", None), ("RPONTTLD",)),
+    ("srf", "Fed overnight repo operations", "facility", "D", "usd", (">=", None), ("RPONTTLD",)),
     ("primary", "Primary credit", "facility", "W", "usd", (">=", None), ("WLCFLPCL",)),
     ("swaps", "Dollar swap lines", "facility", "W", "usd", (">=", None), ("SWPT",)),
 ]
@@ -430,7 +449,7 @@ def stress_at(ser, reserves, day, stale=frozenset()):
         elif st == "NO DATA":
             why = "short history"
         elif kind == "D":
-            hole = gap(date.fromisoformat(ds[-3]), date.fromisoformat(day), s)
+            hole = gap(date.fromisoformat(ds[-3]), date.fromisoformat(day), s, repo="EFFR" not in need)
             if hole:
                 why = "missing session, " + hole.isoformat()
         elif ds[-1] < wk[-1]:
@@ -472,7 +491,41 @@ def revisions(old, cols, dates):
     return out
 
 
-def build(r, now, old=None, cal_fetcher=None):
+def check_dates(r, today):
+    """An observation must fall on a possible day and must already have been published."""
+    for s, (_, freq, _, _, _) in S.items():
+        for iso in r[s]:
+            d = date.fromisoformat(iso)
+            if freq in "DO":
+                ok = is_bd(d) and (add_bd(d, 1) if freq == "D" else d) <= today
+            elif freq in ("W", "H8"):
+                ok = d.weekday() == 2 and d + timedelta(1 if freq == "W" else 8) <= today
+            elif freq == "Q":
+                ok = d.day == 1 and d.month % 3 == 1 and (d + timedelta(93)).replace(day=1) <= today
+            else:                                    # announced rates are dated a few days ahead
+                ok = d <= today + timedelta(7)
+            if not ok:
+                raise DeskError("%s has an impossible date: %s" % (s, iso))
+
+
+def check_lost(old, dates, cols, last, stress_day):
+    """Losing data is not an improvement: nothing already published may disappear or go back in time."""
+    if not old:
+        return
+    if old["stress"]["as_of"] > stress_day:
+        raise DeskError("the funding date goes back from %s to %s" % (old["stress"]["as_of"], stress_day))
+    for x in old["status"]:
+        if x["id"] in last and x["freq"] != "P" and x["last"] > last[x["id"]]:
+            raise DeskError("%s goes back from %s to %s" % (x["id"], x["last"], last[x["id"]]))
+    pos = {d: i for i, d in enumerate(dates)}
+    for k, col in old["daily"]["cols"].items():
+        for d, v in zip(old["daily"]["dates"], col):
+            if v is not None and k in cols and (d not in pos or cols[k][pos[d]] is None):
+                raise DeskError("a published value has disappeared: %s, %s" % (k, d))
+
+
+def build(r, now, old=None, cal_fetcher=None, accept=None):
+    check_dates(r, now.astimezone(NY).date())
     wed = wednesdays(r)
     checks, bad = check_balance(r, wed)
     if bad:
@@ -503,12 +556,14 @@ def build(r, now, old=None, cal_fetcher=None):
     opp = [(col["WRBWFRBL"][i] - col["WRBWFRBL"][i - 1]) * (nl[i] - nl[i - 1]) < 0 for i in range(1, len(wed))]
 
     # adequacy: only Wednesdays present in both releases
-    gdp_dates = sorted(r["GDP"])
+    # a quarter of GDP counts from the day it was first published. New quarters: the day this engine first sees them
+    gdp_new = dict((old or {}).get("gdp_first", {}))
+    for q in r["GDP"]:
+        if q not in FIRST_GDP and q not in gdp_new:
+            gdp_new[q] = today.isoformat()
 
     def gdp_at(d):
-        # a quarter counts from the month after it is first published (quarter start + 4 months)
-        known = [q for q in gdp_dates if (date.fromisoformat(q) + timedelta(124)).replace(day=1).isoformat() <= d]
-        return known[-1] if known else None
+        return max((q for q in r["GDP"] if FIRST_GDP.get(q, gdp_new.get(q)) <= d), default=None)
 
     adq = {}
     for k, name, den in (("assets", "Reserves / bank assets", r["TLAACBW027SBOG"]),
@@ -531,7 +586,8 @@ def build(r, now, old=None, cal_fetcher=None):
         st_of[s] = st
         status.append({"id": s, "name": name, "freq": freq, "basis": basis, "source": src, "last": last.isoformat(),
                        "value": r[s][last.isoformat()], "unit": "pct" if mult is None else "usd",
-                       "due": due.strftime(ISO), "late": late.strftime(ISO)})
+                       "due": due.strftime(ISO), "late": late.strftime(ISO),
+                       "est": freq == "Q" or (freq == "W" and not next(o for w, _, o in rel if w > last))})
 
     gs = gauge_series(r)
     stale = {g[0] for g in GAUGES if any(st_of[i] == "LATE" for i in g[6])}
@@ -550,6 +606,14 @@ def build(r, now, old=None, cal_fetcher=None):
     daily["rrp"] = look(r["RRPONTTLD"])
     daily["disp"] = look(spread(r["SOFR99"], r["SOFR1"]))
     daily["vol"] = look(r["SOFRVOL"])
+
+    accepted = list((old or {}).get("accepted_losses", []))
+    try:
+        check_lost(old, dd, daily, {x["id"]: x["last"] for x in status}, last_day)
+    except DeskError as e:
+        if not accept:
+            raise
+        accepted.insert(0, {"seen": today.isoformat(), "what": str(e), "reason": accept})
 
     mom_ids = ["WRBWFRBL", "WRESBAL", "NETLIQ", "WALCL", "TREAST", "WSHOMCB", "WLCFLPCL", "SWPT", "WDTGAL", "WTREGEN",
                "WLRRAOL", "WLRRAFOIAL", "WLFN", "WLODL", "WMTSECL1"]
@@ -570,9 +634,9 @@ def build(r, now, old=None, cal_fetcher=None):
                                               .strftime(ISO), "official": nxt[2]},
         "checks": checks, "attribution": {str(n): attribution(n) for n in (1, 4, 13)},
         "divergence": {"weeks": len(opp), "opposite": sum(opp), "opposite_52w": sum(opp[-52:]), "now": opp[-1]},
-        "adequacy": adq, "stress": {"state": state, "gauges": gauges, "calendar": calendar_note(date.fromisoformat(last_day)),
+        "adequacy": adq, "gdp_first": gdp_new, "stress": {"state": state, "gauges": gauges, "calendar": calendar_note(date.fromisoformat(last_day)),
                                     "as_of": last_day, "later": later, "history": past},
-        "momentum": mom, "status": status, "revision_log": prev_log,
+        "momentum": mom, "status": status, "revision_log": prev_log, "accepted_losses": accepted,
         "weekly": {"dates": wed, "cols": {k: [round(x) for x in v] for k, v in col.items()}},
         "daily": {"dates": dd, "cols": daily},
     }
@@ -597,6 +661,7 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "data", "usd_liquidity_desk.json"))
     ap.add_argument("--csv-dir")
     ap.add_argument("--now")
+    ap.add_argument("--accept-loss", metavar="REASON", help="only when the source has officially withdrawn a value")
     ap.add_argument("--replay", help="write the state of every session to this file and stop")
     a = ap.parse_args(argv)
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(UTC)
@@ -609,7 +674,7 @@ def main(argv=None):
         with open(a.out, encoding="utf-8") as fh:
             old = json.load(fh)
     try:
-        doc = build(load(a.csv_dir), now, old)
+        doc = build(load(a.csv_dir), now, old, accept=a.accept_loss)
     except (DeskError, ValueError, OSError, KeyError) as e:
         print("NOT WRITTEN: %s: %s" % (type(e).__name__, e), file=sys.stderr)
         return 1
