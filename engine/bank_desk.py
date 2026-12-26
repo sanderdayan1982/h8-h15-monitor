@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+"""US Bank Credit & Funding Desk (H.8) engine v1.0.
+
+Rules: docs/US_BANK_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
+
+  python3 engine/bank_desk.py [--out data/us_bank_desk.json] [--csv-dir DIR] [--notes FILE] [--now ISO]
+
+Levels are the published ones. Every change leaves out the jumps the Fed reports in its notices.
+Nothing is written if a source is missing, a date is lost or the balance sheet does not close.
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import usd_desk as U  # noqa: E402  calendar, CSV, GDP dates, percentiles and loss control, already audited
+from usd_desk import DeskError, ISO, NY, UTC, add_bd, at_ny, is_bd, pct_rank  # noqa: E402
+
+VERSION = "1.0"
+SCHEMA = "us-bank-desk-v1"
+START = "2015-01-07"
+NOTES_URL = "https://www.federalreserve.gov/releases/h8/h8notes.htm"
+CAL_URL = "https://fred.stlouisfed.org/releases/calendar?rid=22&vs=%s&ve=%s&view=week"
+GROUPS = [("L", "Large US banks"), ("S", "Small US banks"), ("F", "Foreign banks in the US")]
+
+# key: (FRED id, name, multiplier to $ millions)
+S = {
+    "CR": ("TOTBKCR", "Bank credit", 1000), "LL": ("TOTLL", "Loans and leases", 1000),
+    "SEC": ("SBCACBW027SBOG", "Securities", 1000), "TS": ("TASACBW027SBOG", "Treasury and agency securities", 1000),
+    "CI": ("TOTCI", "Commercial and industrial loans", 1000), "RE": ("RELACBW027SBOG", "Real estate loans", 1000),
+    "CRE": ("CREACBW027SBOG", "Commercial real estate loans", 1000), "CO": ("CLSACBW027SBOG", "Consumer loans", 1000),
+    "AO": ("AOLACBW027SBOG", "All other loans", 1000), "NF": ("LNFACBW027SBOG", "Loans to nonbank financials", 1000),
+    "DE": ("DPSACBW027SBOG", "Deposits", 1000), "LT": ("LTDACBW027SBOG", "Large time deposits", 1000),
+    "OD": ("ODSACBW027SBOG", "Other deposits", 1000), "BO": ("H8B3094NCBA", "Borrowings", 1),
+    "ND": ("NDFACBW027SBOG", "Net due to related foreign offices", 1000), "OL": ("H8B3095NCBA", "Other liabilities", 1),
+    "LI": ("TLBACBW027SBOG", "Total liabilities", 1000), "TA": ("TLAACBW027SBOG", "Total assets", 1000),
+    "RS": ("RALACBW027SBOG", "Assets less liabilities", 1000), "CA": ("CASACBW027SBOG", "Cash", 1000),
+}
+BY_GROUP = {"DE": "DPS", "LL": "LLB", "SEC": "SBC", "CA": "CAS", "ND": "NDF", "LT": "LTD", "NF": "LNF"}
+for _k, _p in BY_GROUP.items():
+    for _g, _c in (("L", "LCB"), ("S", "SCB"), ("F", "FRI")):
+        S[_k + _g] = ("%s%sW027SBOG" % (_p, _c), "%s, %s" % (S[_k][1], dict(GROUPS)[_g].lower().replace("us ", "US ").replace(" us", " US")), 1000)
+for _g, _c in (("L", "LGA"), ("S", "SMA"), ("F", "FRA")):
+    S["BO" + _g] = ("H8B3094N" + _c, "Borrowings, " + dict(GROUPS)[_g].lower().replace("us ", "US ").replace(" us", " US"), 1)
+GDP = "GDP"
+
+
+# ───────────── sources ─────────────
+def load(csv_dir=None):
+    ids = {k: v[0] for k, v in S.items()}
+    ids[GDP] = "GDP"
+    with ThreadPoolExecutor(6) as ex:
+        raw = dict(zip(ids, ex.map(lambda i: U.fetch(i, csv_dir), ids.values())))
+    out = {k: {d: raw[k][d] * v[2] for d in raw[k] if d >= START} for k, v in S.items()}
+    out[GDP] = {d: v * 1000 for d, v in raw[GDP].items()}
+    return out
+
+
+def fetch_notes(path=None):
+    if path:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    return U.curl(NOTES_URL, 40)
+
+
+# ───────────── notices ─────────────
+def item_key(name):
+    """Line of this page to which an item of a notice belongs. None: a line this page does not use."""
+    n = name.lower().strip(" ,;:")
+    n = re.sub(r"^(and|billion)\b[ ,;]*", "", n)
+    n = re.sub(r"^and\b\s*", "", n)
+    if "loans to commercial banks" in n or "allowance" in n or "federal funds" in n:
+        return None
+    if "nondepository" in n:
+        return "NF"
+    if "not elsewhere classified" in n:
+        return "OT"
+    if n.startswith("commercial and industrial"):
+        return "CI"
+    if n.startswith("real estate"):
+        return "RE"
+    if n.startswith("consumer"):
+        return "CO"
+    if n.startswith("deposits, large time"):
+        return "LT"
+    if n.startswith("deposits"):
+        return "OD"
+    if n.startswith("borrowings"):
+        return "BO"
+    if n.startswith("net due"):
+        return "ND"
+    if n.startswith("cash"):
+        return "CA"
+    if n == "loans":
+        return "LX"
+    if n.startswith("mortgage-backed") or "securities" in n and "loan" not in n:
+        return "SEC"
+    if n.startswith("other asset") or n.startswith("other liabilit"):
+        return None
+    raise ValueError("unknown item: %s" % n)
+
+
+ITEM = re.compile(r"([A-Za-z][^$;.]*?),?\s*([+-]?)\$(\d+(?:\.\d+)?)")
+
+
+def read_paragraph(p):
+    """Items of one paragraph of the Fed, in $ millions and with sign. None if it cannot be read."""
+    p = re.sub(r"\([^()]*\$[^()]*\)", "", p)                      # details in brackets repeat an amount already given
+    out = {}
+
+    def add(name, amount):
+        k = item_key(name)
+        if k:
+            out[k] = round(out.get(k, 0) + amount * 1000, 1)
+
+    m = re.search(r"reclassified (\$.*?) to ((?:all )?other .*|commercial .*|consumer .*|real estate .*)", p)
+    if m:
+        left = [(n, -float(a)) for a, n in re.findall(r"\$(\d+(?:\.\d+)?) billion ([a-zA-Z][^$]*?)(?=;? and \$|; \$|; and \$|$)", m.group(1))]
+        tail = re.split(r"\.\s+The residual|\.\s+These|\.\s*$", m.group(2))[0]
+        right = [(n, float(a)) for n, s, a in ITEM.findall(tail)]
+        if not left or not right or abs(sum(a for _, a in left + right)) > 5:
+            return None
+        for n, a in left + right:
+            add(n, a)
+        return out
+    parts = re.findall(r"major (?:asset|liability) items? affected (?:were|was) the following: (.*?)(?=\.\s+The (?:major|residual)|\.\s*$|$)", p)
+    if parts:
+        items = [x for part in parts for x in ITEM.findall(part)]
+        if not items:
+            return None
+        flip = "divested" in p and not any(s == "-" for _, s, _ in items)
+        for n, s, a in items:
+            add(n, -float(a) if (s == "-") != flip else float(a))
+        return out
+    m = re.search(r"(acquired|divested) \$(\d+(?:\.\d+)?) billion in loans \(([^)]*)\)", p)
+    if m:
+        add(m.group(3), float(m.group(2)) * (1 if m.group(1) == "acquired" else -1))
+        return out
+    moved = re.findall(r"(?:, | and |^)([A-Za-z][^$]*?) (?:are|is) estimated to have (increased|decreased) \$(\d+(?:\.\d+)?)", p)
+    if moved:
+        for n, w, a in moved:
+            add(re.sub(r"^.*\d{4}, ", "", n), float(a) * (1 if w == "increased" else -1))
+        return out
+    return None
+
+
+def parse_notes(page, since=START):
+    """Every notice since the start of the series: date, who, text and items."""
+    out, seen = [], set()
+    for d, body in re.findall(r'<a name="notes_(\d{8})">.*?</h3></center>(.*?)</div>', page, re.S):
+        iso = "%s-%s-%s" % (d[:4], d[4:6], d[6:])
+        date.fromisoformat(iso)
+        if iso < since:
+            continue
+        for raw in re.split(r"</p>", body):
+            p = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", raw))).strip()
+            if not p or "billion" not in p:
+                continue
+            same = (iso, re.sub(r"\W", "", p))
+            if same in seen:                                       # the page repeats one paragraph word for word
+                continue
+            seen.add(same)
+            who = "F" if re.search(r"(?:^|, |of some |the )foreign-related institutions", p, re.I) else "US"
+            try:
+                items = read_paragraph(p)
+            except ValueError:
+                items = None
+            out.append({"date": iso, "who": who, "text": p, "items": items})
+    if not out:
+        raise DeskError("the page of notices has no notices")
+    return sorted(out, key=lambda x: x["date"], reverse=True)
+
+
+PARTS = {"LL": ("CI", "RE", "CO", "NF", "OT", "LX"), "AO": ("NF", "OT"), "HF": ("CI", "RE", "CO"), "DE": ("LT", "OD")}
+PARTS["CR"] = PARTS["LL"] + ("SEC",)
+
+
+def jumps(notes, key, who=None):
+    """Jump per week of one line, in $ millions."""
+    out = {}
+    for n in notes:
+        if n["items"] and (who is None or n["who"] == who):
+            v = sum(n["items"].get(k, 0) for k in PARTS.get(key, (key,)))
+            if v:
+                out[n["date"]] = out.get(n["date"], 0) + v
+    return out
+
+
+# ───────────── balance sheet ─────────────
+def checks():
+    g = lambda *ks: lambda r, d: sum(r[k][d] for k in ks)
+    rows = [("Bank credit", "Loans and securities", "CR", g("LL", "SEC")),
+            ("Loans", "Business, real estate, consumer and all other loans", "LL", g("CI", "RE", "CO", "AO")),
+            ("Deposits", "Large time deposits and other deposits", "DE", g("LT", "OD")),
+            ("Liabilities", "Deposits, borrowings, net due to foreign offices and other liabilities", "LI", g("DE", "BO", "ND", "OL")),
+            ("Assets", "Liabilities and the published residual", "TA", g("LI", "RS"))]
+    for k in ("DE", "LL", "SEC", "CA", "BO", "ND", "LT", "NF"):
+        rows.append((S[k][1] + " by group", "Large, small and foreign banks", k, g(k + "L", k + "S", k + "F")))
+    return rows
+
+
+TOL = 2
+
+
+def check_balance(r, wed):
+    out, bad = [], []
+    for name, lines, k, f in checks():
+        diffs = [(d, r[k][d] - f(r, d)) for d in wed]
+        bad += [(name, d, round(v, 1)) for d, v in diffs if abs(v) > TOL]
+        out.append({"name": name, "lines": lines, "tolerance": TOL, "weeks": len(diffs), "last": round(diffs[-1][1], 1),
+                    "max": round(max(abs(v) for _, v in diffs), 1)})
+    return out, bad
+
+
+def wednesdays(r):
+    last = {max(r[k]) for k in S}
+    if len(last) != 1:
+        raise DeskError("H.8 series do not share the last Wednesday: %s" % sorted(last))
+    wed = sorted(set.intersection(*[set(r[k]) for k in S]))
+    if wed[0] != START and len(wed) < 220:
+        raise DeskError("H.8 history is too short")
+    if any(date.fromisoformat(b) - date.fromisoformat(a) != timedelta(7) for a, b in zip(wed, wed[1:])) \
+            or any(len(r[k]) != len(wed) for k in S):
+        raise DeskError("missing Wednesday in the H.8 history")
+    return wed
+
+
+# ───────────── calendar ─────────────
+def rule_release(wed):
+    """Friday of the following week; Thursday if that Friday is a federal holiday (Fed, About the H.8)."""
+    d = wed + timedelta(9)
+    return d if is_bd(d) else add_bd(d, -1)
+
+
+def releases(as_of, today, fetcher=None):
+    official = []
+    try:
+        official = U.parse_calendar((fetcher or U.curl)(CAL_URL % (today - timedelta(14), today + timedelta(28))))
+    except (DeskError, OSError):
+        pass
+    out, wed = [], as_of + timedelta(7)
+    while wed <= today + timedelta(14):
+        rule = rule_release(wed)
+        hit = [d for d in official if timedelta(-1) <= d - rule <= timedelta(5) and d - wed >= timedelta(8)]
+        # the nearest official date; it may fall on the next Monday, never on another week's release
+        hit = [d for d in hit if d - rule_release(wed) < rule_release(wed + timedelta(7)) - d or d <= rule]
+        out.append((wed, hit[0] if hit else rule, bool(hit)))
+        wed += timedelta(7)
+    return out
+
+
+def freshness(day, now):
+    due, late = at_ny(day, 16, 30), at_ny(add_bd(day, 1), 23, 59)
+    return ("FRESH" if now < due else "DUE" if now <= late else "LATE"), due.astimezone(UTC), late.astimezone(UTC)
+
+
+def check_dates(r, now):
+    today = now.astimezone(NY).date()
+    for k in r:
+        for iso in r[k]:
+            d = date.fromisoformat(iso)
+            if k == GDP:
+                ok = d.day == 1 and d.month % 3 == 1 and (d + timedelta(93)).replace(day=1) <= today
+            else:
+                ok = d.weekday() == 2 and d + timedelta(8) <= today
+            if not ok:
+                raise DeskError("%s has an impossible date: %s" % (k, iso))
+
+
+# ───────────── statistics ─────────────
+WIN, LEAST = 156, 52
+
+
+class Line:
+    """One line of the balance sheet, with and without the jumps of the notices."""
+
+    def __init__(self, wed, vals, jump):
+        self.wed, self.raw, self.jump, acc, self.adj = wed, vals, jump, 0.0, []
+        for d, v in zip(wed, vals):
+            acc += jump.get(d, 0)
+            self.adj.append(v - acc)
+
+    def change(self, n, i=None):
+        i = len(self.raw) - 1 if i is None else i
+        return self.adj[i] - self.adj[i - n] if i >= n else None
+
+    def jumped(self, n, i=None):
+        """Weeks with a jump inside the window."""
+        i = len(self.raw) - 1 if i is None else i
+        return sum(self.jump.get(d, 0) for d in self.wed[max(0, i - n + 1):i + 1])
+
+    def growth(self, n, i=None):
+        i = len(self.raw) - 1 if i is None else i
+        return 100 * self.change(n, i) / self.raw[i - n] if i >= n and self.raw[i - n] > 0 else None
+
+
+def rank(f, i):
+    """Percentile of f(i) against the 156 weeks before it."""
+    v, hist = f(i), [x for x in (f(j) for j in range(max(0, i - WIN), i)) if x is not None]
+    return None if v is None or len(hist) < LEAST else pct_rank(hist, v)
+
+
+def streak(line):
+    n, wk = 0, [line.change(1, i) for i in range(1, len(line.raw))]
+    for x in reversed(wk):
+        s = (x > 0) - (x < 0)
+        if s == 0 or (n and (n > 0) != (s > 0)):
+            break
+        n += s
+    return n
+
+
+def summary(key, line):
+    i = len(line.raw) - 1
+    d4, p4 = line.change(4), line.change(4, i - 4)
+    return {"id": key, "name": S[key][1] if key in S else key, "level": line.raw[-1],
+            **{"d%d" % n: line.change(n) for n in (1, 4, 13, 52)}, **{"j%d" % n: line.jumped(n) for n in (1, 4, 13, 52)},
+            "g4": line.growth(4), "g13": line.growth(13), "g52": line.growth(52),
+            "pct4": rank(lambda j: line.change(4, j), i), "pct13": rank(lambda j: line.growth(13, j) if line.raw[j] > 0 else line.change(13, j), i),
+            "accel": d4 - p4, "jaccel": abs(line.jumped(4)) + abs(line.jumped(4, i - 4)), "streak": streak(line)}
+
+
+def credit_state(g, p):
+    if g is None or p is None:
+        return "INCOMPLETE"
+    return "SHRINKING" if g < 0 else "SLOW" if p < 20 else "FAST" if p > 80 else "NORMAL"
+
+
+ANCHOR = 0.5   # % of the group's deposits
+
+
+def gauge(line, base, sign, i):
+    """Four-week move against the group's deposits. sign -1: a fall is the bad side."""
+    f = lambda j: sign * 100 * line.change(4, j) / base[j - 4] if j >= 4 else None
+    v, p = f(i), rank(f, i)
+    if v is None or p is None:
+        return v, p, "NO DATA"
+    ok = v >= ANCHOR
+    return v, p, "EXTREME" if ok and p >= 99 else "UNUSUAL" if ok and p >= 95 else "NORMAL"
+
+
+def funding_state(g):
+    """g: list of (group, state), two gauges per group."""
+    if any(s == "NO DATA" for _, s in g):
+        return "INCOMPLETE"
+    by = {}
+    for grp, s in g:
+        by.setdefault(grp, []).append(s)
+    if any(all(s == "EXTREME" for s in v) for v in by.values()):
+        return "SEVERE STRESS"
+    if any(all(s != "NORMAL" for s in v) for v in by.values()):
+        return "FUNDING STRESS"
+    n = sum(s != "NORMAL" for _, s in g)
+    return "PRESSURE" if n >= 2 else "WATCH" if n else "NORMAL"
+
+
+def bridge_state(d4, p):
+    if d4 is None or p is None:
+        return "INCOMPLETE"
+    return "DOLLARS IN" if d4 > 0 and p >= 80 else "DOLLARS OUT" if d4 < 0 and p <= 20 else "LITTLE CHANGED"
+
+
+# ───────────── build ─────────────
+def lines(r, wed, notes):
+    """Group lines have no correction except the foreign ones: the notices do not separate large from small."""
+    ln = {}
+    for k in S:
+        base, grp = (k[:-1], k[-1]) if k[-1] in "LSF" and k[:-1] in S and k not in ("LL",) else (k, None)
+        if grp in ("L", "S") or base in ("LI", "TA", "RS", "OL", "TS", "CRE"):
+            j = {}
+        else:
+            j = jumps(notes, base, "F" if grp == "F" else None)
+        ln[k] = Line(wed, [r[k][d] for d in wed], j)
+    ot = {d: r["AO"][d] - r["NF"][d] for d in wed}
+    ln["OT"] = Line(wed, [ot[d] for d in wed], jumps(notes, "OT"))
+    ln["HF"] = Line(wed, [r["CI"][d] + r["RE"][d] + r["CO"][d] for d in wed], jumps(notes, "HF"))
+    return ln
+
+
+def gauges_at(ln, i):
+    out = []
+    for g, name in GROUPS[:2]:
+        for key, label, sign in (("DE", "Deposits falling", -1), ("BO", "Borrowing more", 1)):
+            v, p, st = gauge(ln[key + g], ln["DE" + g].raw, sign, i)
+            out.append({"key": key + g, "group": g, "name": "%s: %s" % (name, label.lower()), "value": v, "pct3y": p,
+                        "usd": ln[key + g].change(4, i), "anchor": ANCHOR, "state": st})
+    return out
+
+
+def states_at(ln, i):
+    g = gauges_at(ln, i)
+    c = ln["CR"]
+    return (credit_state(c.growth(13, i), rank(lambda j: c.growth(13, j), i)),
+            funding_state([(x["group"], x["state"]) for x in g]),
+            bridge_state(ln["ND"].change(4, i), rank(lambda j: ln["ND"].change(4, j), i)), g)
+
+
+def build(r, page, now, old=None, cal_fetcher=None, accept=None):
+    """page: text of the notices, or None if it did not answer."""
+    check_dates(r, now)
+    wed = wednesdays(r)
+    chk, bad = check_balance(r, wed)
+    if bad:
+        raise DeskError("two published lines disagree: %s" % (bad[:3],))
+    as_of = wed[-1]
+    if old and old.get("as_of", "") > as_of:
+        raise DeskError("source is older (%s) than the published file (%s)" % (as_of, old["as_of"]))
+    today = now.astimezone(NY).date()
+    gone = U.lost(old, r, now)
+    if gone and not accept:
+        raise DeskError("published values have disappeared (%d): %s" % (len(gone), ", ".join("%s %s" % (x["series"], x["date"]) for x in gone[:6])))
+
+    prev = (old or {}).get("notices", {})
+    try:
+        notes, read_at = parse_notes(page) if page else None, now.astimezone(UTC).strftime(ISO)
+    except (DeskError, ValueError):
+        notes = None
+    if notes and prev and len({n["date"] for n in notes}) < len({n["date"] for n in prev["items"]}):
+        notes = None                                               # a page with fewer weeks than before is not a good reading
+    if not notes:
+        if not prev:
+            raise DeskError("the Fed's notices cannot be read and there is no earlier copy")
+        notes, read_at = prev["items"], prev["read_at"]
+
+    ln = lines(r, wed, notes)
+    i = len(wed) - 1
+    credit, funding, bridge, gauges = states_at(ln, i)
+
+    # destination of the new loans
+    dest = [("CI", "Businesses"), ("RE", "Real estate"), ("CO", "Consumers"), ("NF", "Nonbank financials"), ("OT", "Other loans")]
+    names = {"OT": "Other loans", "HF": "Households and businesses"}
+    who = {}
+    for n in (4, 13, 52):
+        tot = ln["LL"].change(n)
+        rows = [{"key": k, "name": nm, "change": ln[k].change(n), "jump": ln[k].jumped(n)} for k, nm in dest]
+        rest = tot - sum(x["change"] for x in rows)
+        who[str(n)] = {"from": wed[-1 - n], "to": as_of, "total": tot, "jump": sum(abs(x["jump"]) for x in rows), "rows": rows,
+                       "hf": ln["HF"].change(n), "securities": ln["SEC"].change(n), "credit": ln["CR"].change(n), "rest": rest}
+
+    # credit impulse, in % of one quarter of GDP. A quarter counts from the day it was first published
+    gdp_new = dict((old or {}).get("gdp_first", {}))
+    for q in r[GDP]:
+        if q not in U.FIRST_GDP and q not in gdp_new:
+            gdp_new[q] = today.isoformat()
+
+    def gdp_at(d):
+        return max((q for q in r[GDP] if U.FIRST_GDP.get(q, gdp_new.get(q)) <= d), default=None)
+
+    impulse = [None] * len(wed)
+    for j in range(26, len(wed)):
+        q = gdp_at(wed[j])
+        if q:
+            impulse[j] = round(100 * (ln["CR"].change(13, j) - ln["CR"].change(13, j - 13)) / (r[GDP][q] / 4), 3)
+
+    ratio = lambda a, b: [100 * x / y for x, y in zip(ln[a].raw, ln[b].raw)]
+    ratios = []
+    for key, name, a, b in (("ldr", "Loans / deposits", "LL", "DE"), ("bdr", "Borrowings / deposits", "BO", "DE"),
+                            ("cash", "Cash / assets", "CA", "TA"), ("lt", "Large time deposits / deposits", "LT", "DE")):
+        v = ratio(a, b)
+        ratios.append({"key": key, "name": name, "value": v[-1], "d13": v[-1] - v[-14], "pct3y": rank(lambda j: v[j], i),
+                       "groups": {g: 100 * ln[a + g].raw[-1] / ln[b + g].raw[-1] for g, _ in GROUPS if a + g in ln and b + g in ln}})
+    gaps = []
+    for name, a, b, note in (("Loans − deposits", "LL", "DE", "Positive: loans grow faster than deposits"),
+                             ("Borrowings − deposits", "BO", "DE", "Positive: banks fund themselves more with debt"),
+                             ("Business loans − all loans", "CI", "LL", "Positive: credit leans towards businesses")):
+        f = lambda n: lambda j: None if j < n else ln[a].growth(n, j) - ln[b].growth(n, j)
+        gaps.append({"name": name, "note": note, **{"g%d" % n: f(n)(i) for n in (4, 13, 52)}, "pct13": rank(f(13), i),
+                     "est": any(ln[k].jump.get(d) for k in (a, b) for d in wed[-52:])})
+
+    group = []
+    for g, name in GROUPS:
+        row = {"key": g, "name": name, "cols": {}}
+        for k in ("DE", "LT", "BO", "CA", "LL", "SEC", "ND"):
+            x = ln[k + g]
+            row["cols"][k] = {"level": x.raw[-1], "d1": x.change(1), "d4": x.change(4), "d13": x.change(13), "d52": x.change(52),
+                              "g4": x.growth(4), "pct4": rank(lambda j: x.change(4, j), i), "jump": x.jumped(52)}
+        group.append(row)
+
+    rel = releases(date.fromisoformat(as_of), today, cal_fetcher)
+    st, due, late = freshness(rel[0][1], now)
+    stat = [{"id": k, "code": S[k][0], "name": S[k][1], "freq": "H8", "source": "H.8", **U.received("H8", r[k]),
+             "value": r[k][as_of], "due": due.strftime(ISO), "late": late.strftime(ISO), "est": not rel[0][2]} for k in S]
+    q = date.fromisoformat(max(r[GDP]))
+    _, qdue, qlate = U.freshness("Q", q, now, None)
+    stat.append({"id": GDP, "code": "GDP", "name": "Nominal GDP, annual rate", "freq": "Q", "source": "BEA", **U.received("Q", r[GDP]),
+                 "value": r[GDP][q.isoformat()], "due": qdue.strftime(ISO), "late": qlate.strftime(ISO), "est": True})
+
+    col = {k: [round(v) for v in ln[k].raw] for k in ln}
+    rnd = lambda f: [None if v is None else round(v, 3) for v in (f(j) for j in range(len(wed)))]
+    growth = {"CR": rnd(lambda j: ln["CR"].growth(13, j)), "LL": rnd(lambda j: ln["LL"].growth(13, j)), "DE": rnd(lambda j: ln["DE"].growth(13, j)),
+              "DEL": rnd(lambda j: ln["DEL"].growth(4, j)), "DES": rnd(lambda j: ln["DES"].growth(4, j)), "impulse": impulse,
+              **{"adj" + k: [round(v) for v in (x - ln[k].adj[-1] + ln[k].raw[-1] for x in ln[k].adj)] for k in ("CI", "RE", "CO", "NF", "OT")}}
+
+    rev = sorted(U.revisions(old, col, wed), key=lambda x: -abs(x["new"] - x["old"]))
+    log = (old or {}).get("revision_log", [])
+    if rev:
+        weeks = len({x["date"] for x in rev})
+        log = ([{"seen": today.isoformat(), "n": len(rev), "weeks": weeks, "items": rev[:12]}] + log)[:30]
+    keep = (date.fromisoformat(as_of) - timedelta(728)).isoformat()
+    hist = [[wed[j]] + list(states_at(ln, j)[:3]) for j in range(max(0, i - 259), i + 1)]
+    nxt = next(((w, d, o) for w, d, o in rel if at_ny(d, 16, 15) > now), None)
+    mom = [summary(k, ln[k]) for k in ("CR", "LL", "SEC", "TS", "CI", "RE", "CRE", "CO", "NF", "OT", "HF", "DE", "LT", "OD", "BO", "ND", "CA", "TA")]
+    for m in mom:
+        m["name"] = names.get(m["id"], m["name"])
+    return {
+        "schema": SCHEMA, "version": VERSION, "vote": 0, "as_of": as_of, "generated_at": now.astimezone(UTC).strftime(ISO),
+        "next_release": None if not nxt else {"week": nxt[0].isoformat(), "at": at_ny(nxt[1], 16, 15).astimezone(UTC).strftime(ISO), "official": nxt[2]},
+        "credit": credit, "funding": {"state": funding, "gauges": gauges}, "bridge": bridge, "who": who, "momentum": mom,
+        "groups": group, "ratios": ratios, "gaps": gaps,
+        "impulse": {"value": impulse[-1], "prev": impulse[-14], "gdp_quarter": gdp_at(as_of)}, "gdp_first": gdp_new,
+        "notices": {"read_at": read_at, "items": [n if n["date"] >= keep else {**n, "text": ""} for n in notes]},
+        "history": hist, "checks": chk, "status": stat, "revision_log": log,
+        "accepted_losses": [{**x, "seen": today.isoformat(), "reason": accept} for x in gone] + (old or {}).get("accepted_losses", []),
+        "weekly": {"dates": wed, "cols": col}, "growth": growth,
+    }
+
+
+def replay(r, page):
+    """State of every week that can be judged. Descriptive, with revised data."""
+    wed = wednesdays(r)
+    ln = lines(r, wed, parse_notes(page))
+    out = ["wednesday,credit,funding,bridge,deposits_large,borrowings_large,deposits_small,borrowings_small"]
+    for j in range(len(wed)):
+        c, f, b, g = states_at(ln, j)
+        if "INCOMPLETE" not in (c, f, b):
+            out.append(",".join([wed[j], c, f, b] + [x["state"] for x in g]))
+    return "\n".join(out) + "\n"
+
+
+def substance(doc):
+    if not doc:
+        return doc
+    d = {k: v for k, v in doc.items() if k != "generated_at"}
+    d["notices"] = d["notices"]["items"]
+    return d
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "us_bank_desk.json"))
+    ap.add_argument("--csv-dir")
+    ap.add_argument("--notes")
+    ap.add_argument("--now")
+    ap.add_argument("--accept-loss", metavar="REASON", help="only when the source has officially withdrawn a value")
+    ap.add_argument("--replay", help="write the state of every week to this file and stop")
+    a = ap.parse_args(argv)
+    now = datetime.fromisoformat(a.now) if a.now else datetime.now(UTC)
+    old = None
+    if os.path.exists(a.out):
+        with open(a.out, encoding="utf-8") as fh:
+            old = json.load(fh)
+    try:
+        r = load(a.csv_dir)
+        try:
+            page = fetch_notes(a.notes)
+        except (DeskError, OSError):
+            page = None
+        if a.replay:
+            with open(a.replay, "w", encoding="utf-8") as fh:
+                fh.write(replay(r, page))
+            return 0
+        doc = build(r, page, now, old, accept=a.accept_loss)
+    except (DeskError, ValueError, OSError, KeyError) as e:
+        print("NOT WRITTEN: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        return 1
+    if substance(doc) == substance(old):
+        print("no change, as_of=%s" % doc["as_of"])
+        return 0
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    tmp = a.out + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        fh.write("\n")
+    os.replace(tmp, a.out)
+    print("written, as_of=%s credit=%s funding=%s bridge=%s" % (doc["as_of"], doc["credit"], doc["funding"]["state"], doc["bridge"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
