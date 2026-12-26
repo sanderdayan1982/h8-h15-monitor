@@ -4,10 +4,10 @@
 "use strict";
 var RAW = "https://raw.githubusercontent.com/sanderdayan1982/h8-h15-monitor/main/data/usd_liquidity_desk.json";
 var BLUE = "#338ced", ORANGE = "#e76624", AQUA = "#00a888", MIN = "\u2212";
-var STATE_CLASS = {NORMAL: "s0", WATCH: "s1", TIGHTENING: "s2", "FUNDING STRESS": "s3", "SEVERE STRESS": "s3",
+var STATE_CLASS = {NORMAL: "s0", WATCH: "s1", "PARTIAL MATCH": "s1", TIGHTENING: "s2", "FUNDING STRESS": "s3", "SEVERE STRESS": "s3",
   UNUSUAL: "s1", EXTREME: "s3", FRESH: "s0", DUE: "s1", LATE: "s3"};
 var STRIP = {NORMAL: "#1e3a2a", WATCH: "#fab219", TIGHTENING: "#ec835a", "FUNDING STRESS": "#e5484d", "SEVERE STRESS": "#ff9ea0", INCOMPLETE: "#4a566a"};
-var LEGEND = {W: "Weekly", H8: "Weekly", Q: "Quarterly", D: "Daily", P: "Policy"};
+var LEGEND = {O: "Daily", W: "Weekly", H8: "Weekly", Q: "Quarterly", D: "Daily", P: "Policy"};
 
 /* ── formats ── */
 function ok(v) { return typeof v === "number" && isFinite(v); }
@@ -37,32 +37,61 @@ function moverText(x) {
   var amount = usd(Math.abs(x.effect));
   return "<b>" + x.name + "</b> " + (x.effect < 0 ? "took out " : "added ") + '<b class="num">' + amount + "</b>";
 }
-function conditions(D) {
+/* Stress state from (family, state) pairs. Same table as stress_state() in the engine; a test compares both. */
+function stressState(g) {
+  var fam = function (f) { return g.filter(function (x) { return x[0] === f; }).map(function (x) { return x[1]; }); };
+  var count = function (f, list) { return fam(f).filter(function (s) { return list.indexOf(s) >= 0; }).length; };
+  if (count("price", ["NO DATA"]) > 1 || count("facility", ["NO DATA"]) > 1) return "INCOMPLETE";
+  if (count("price", ["EXTREME"]) && count("facility", ["EXTREME"])) return "SEVERE STRESS";
+  var p = count("price", ["UNUSUAL", "EXTREME"]), q = count("facility", ["UNUSUAL", "EXTREME"]);
+  return p && q ? "FUNDING STRESS" : p + q >= 2 ? "TIGHTENING" : p + q ? "WATCH" : "NORMAL";
+}
+/* What still counts at this moment. A late series stops taking part: its gauge leaves and the state is worked out again. */
+function reading(D, now) {
+  var st = {}; D.status.forEach(function (s) { st[s.id] = live(s, now); });
+  var late = function (id) { return st[id] === "LATE"; };
+  var g = D.stress.gauges.map(function (x) {
+    return x.needs.some(late) ? Object.assign({}, x, {state: "NO DATA", judged: null, pct3y: null, why: "late data"}) : x;
+  });
+  var balance = !["WRBWFRBL", "WALCL", "WDTGAL"].some(late);
+  return {status: st, gauges: g, state: stressState(g.map(function (x) { return [x.family, x.state]; })), balance: balance,
+    key: JSON.stringify([st, D.generated_at])};
+}
+/* Each scenario has one condition that defines it. Without it, the scenario is not active, whatever else is true. */
+function conditions(D, R) {
   var a = D.attribution["1"], e = {}, st = {};
   a.rows.forEach(function (r) { e[r.key] = r.effect; });
-  D.stress.gauges.forEach(function (g) { st[g.key] = g.state; });
+  R.gauges.forEach(function (g) { st[g.key] = g.state; });
   var hot = function (k) { return st[k] === "UNUSUAL" || st[k] === "EXTREME"; };
   var fac = ["srf", "primary", "swaps"], price = ["sofr_iorb", "tail", "effr_iorb"];
   var assets = a.rows.filter(function (r) { return r.side === "assets"; }).reduce(function (s, r) { return s + r.effect; }, 0);
-  var res = a.reserves, normal = D.stress.state === "NORMAL";
+  var res = a.reserves, normal = R.state === "NORMAL";
   return [
-    {name: "A · Dollar funding shortage", read: "A stronger dollar here would fit demand for cash, not better fundamentals.",
-      here: [["Reserves fell", res < 0], ["A price gauge is unusual", price.some(hot)], ["A Fed facility is unusual", fac.some(hot)]],
-      suite: "XCCY in STRESS · RISK-G8 RISK-OFF"},
-    {name: "B · Treasury drain without stress", read: "The Treasury account absorbed reserves and funding stayed calm. An accounting drain, not a dollar thesis.",
-      here: [["TGA rose", e.tga < 0], ["Reserves fell", res < 0], ["Funding state is NORMAL", normal]], suite: "XCCY normal · RISK-G8 neutral"},
-    {name: "C · Fed expands because of a crisis", read: "More reserves here is a rescue, not good news. The CRISIS veto of the suite stands.",
-      here: [["Fed assets rose", assets > 0], ["Reserves rose", res > 0], ["A Fed facility is EXTREME", fac.some(function (k) { return st[k] === "EXTREME"; })]], suite: "RISK-G8 CRISIS · XCCY in STRESS"},
-    {name: "D · Fiscal injection with normal funding", read: "If the economy absorbs the spending, growth and rates can support the dollar. An injection is not a weak currency.",
-      here: [["TGA fell", e.tga > 0], ["Reserves rose", res > 0], ["Funding state is NORMAL", normal]], suite: "DTS Tracker net fiscal flow positive · POL · IYDT-2Y"}
-  ];
+    {name: "A · Potential dollar funding shortage", read: "If confirmed outside, a stronger dollar would fit demand for cash, not better fundamentals.",
+      here: [["A price gauge is unusual", price.some(hot)], ["A Fed facility is unusual", fac.some(hot)], ["Reserves fell", res < 0]],
+      suite: "XCCY in STRESS and RISK-G8 in RISK-OFF"},
+    {name: "B · Treasury reserve drain without confirmed stress", read: "The Treasury account absorbed reserves while funding stayed calm. An accounting drain, not a dollar thesis.",
+      here: [["TGA rose", e.tga < 0], ["Reserves fell", res < 0], ["Funding state is NORMAL", normal]], suite: "XCCY without stress. DTS Tracker says how much was taxes, spending or debt"},
+    {name: "C · Possible emergency liquidity expansion", read: "More reserves would be a response to trouble, not good news. Whether there is a crisis is for RISK-G8 to say.",
+      here: [["A Fed facility is EXTREME", fac.some(function (k) { return st[k] === "EXTREME"; })], ["Fed assets rose", assets > 0], ["Reserves rose", res > 0]], suite: "RISK-G8 state and XCCY"},
+    {name: "D · Treasury reserve injection, fiscal confirmation pending", read: "A lower TGA can be spending or debt being repaid. Only spending adds net financial assets. If the economy absorbs it, growth and rates can support the dollar: an injection is not a weak currency.",
+      here: [["TGA fell", e.tga > 0], ["Reserves rose", res > 0], ["Funding state is NORMAL", normal]], suite: "DTS Tracker net fiscal flow, then POL and IYDT-2Y"}
+  ].map(function (s) {
+    var n = s.here.filter(function (x) { return x[1]; }).length;
+    s.met = n; s.status = !R.balance || R.state === "INCOMPLETE" ? "INCOMPLETE" : !s.here[0][1] ? "NOT ACTIVE" : n === s.here.length ? "OBSERVED HERE" : "PARTIAL MATCH";
+    return s;
+  });
 }
-// The file can outlive its data: if two series of one family are late, the stored state is no longer a reading.
-function currentState(D, now) {
-  var late = function (ids) { return D.status.filter(function (s) { return ids.indexOf(s.id) >= 0 && live(s, now) === "LATE"; }).length; };
-  return late(["SOFR", "SOFR99", "EFFR"]) > 1 || late(["RPONTTLD", "WLCFLPCL", "SWPT"]) > 1 ? "INCOMPLETE" : D.stress.state;
+/* One sentence with what is known, and nothing else. */
+function headline(D, R, m) {
+  var a = D.attribution["1"], w = reservesWord(m), t = movers(a, 1)[0];
+  var first = !R.balance ? "The balance sheet is out of date." : w.word === "LITTLE CHANGED" ? "Reserves barely changed in the week." :
+    "Reserves " + (w.word === "FALLING" ? "fell" : "rose") + " in the week" + (t.effect * a.reserves > 0 ? ". Main driver: " + t.name + "." : ".");
+  var second = {NORMAL: "Dollar funding is normal.", WATCH: "One funding gauge is unusual.", TIGHTENING: "Dollar funding is tightening.",
+    "FUNDING STRESS": "There is dollar funding stress.", "SEVERE STRESS": "There is severe dollar funding stress.", INCOMPLETE: "There is no funding reading: data is missing."}[R.state];
+  return first + " " + second + " Offshore dollars are read in XCCY. This page gives no dollar direction.";
 }
-var API = {currentState: currentState, ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, reservesWord: reservesWord, movers: movers, conditions: conditions, day: day};
+var API = {stressState: stressState, reading: reading, headline: headline, ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, reservesWord: reservesWord, movers: movers, conditions: conditions, day: day};
 if (typeof module === "object" && module.exports) { module.exports = API; return; }
 
 /* ── chart ── */
@@ -109,25 +138,27 @@ function draw(id, spec) {
 function row(c) { return "<tr>" + c.join("") + "</tr>"; }
 function td(v, n) { return "<td" + (n ? ' class="n"' : "") + ">" + v + "</td>"; }
 function th(v, n) { return "<th" + (n ? ' class="n"' : "") + ">" + v + "</th>"; }
-function paint(D) {
-  var W = D.weekly, C = W.cols, dates = W.dates, n = dates.length, M = {}, DY = D.daily, now = Date.now();
-  D.stress.state = currentState(D, now);
+function paint(D, R) {
+  var W = D.weekly, C = W.cols, dates = W.dates, n = dates.length, M = {}, DY = D.daily, st = D.stress;
+  charts = [];
   D.momentum.forEach(function (m) { M[m.id] = m; });
-  var res = M.WRBWFRBL, avg = M.WRESBAL, nl = M.NETLIQ, a1 = D.attribution["1"], st = D.stress, rw = reservesWord(res);
-  var hot = st.gauges.filter(function (g) { return g.state === "UNUSUAL" || g.state === "EXTREME"; });
-  var near = st.gauges.filter(function (g) { return g.state === "NORMAL" && g.pct3y >= 95; });
-  $("asof").innerHTML = "Balance sheet as of <b>" + day(D.as_of) + "</b>";
+  var res = M.WRBWFRBL, avg = M.WRESBAL, nl = M.NETLIQ, a1 = D.attribution["1"], rw = reservesWord(res), inc = R.state === "INCOMPLETE";
+  var hot = R.gauges.filter(function (g) { return g.state === "UNUSUAL" || g.state === "EXTREME"; });
+  var off = R.gauges.filter(function (g) { return g.state === "NO DATA"; });
+  var near = R.gauges.filter(function (g) { return g.state === "NORMAL" && g.pct3y >= 90; });
+  var offText = off.length ? " Without data: " + off.map(function (g) { return "<b>" + g.name + "</b> (" + g.why + ")"; }).join(", ") + "." : "";
+  $("asof").innerHTML = "Balance sheet as of <b>" + day(D.as_of) + "</b> · funding rates as of <b>" + day(st.as_of) + "</b>";
 
   /* 01 */
-  var top = movers(a1, 3), sofr = st.gauges[0], calm = st.state === "NORMAL";
-  var late = D.status.some(function (s) { return live(s, now) === "LATE"; });
+  var top = movers(a1, 3), sofr = R.gauges[0], calm = R.state === "NORMAL";
   var card = function (q, a, p) { return '<div class="card"><div class="q">' + q + '</div><div class="a">' + a + "</div>" + p + "</div>"; };
+  var share = function (x) { return x.effect * a1.reserves > 0 && Math.abs(a1.reserves) > 5000 ? " (" + f(100 * x.effect / a1.reserves, 0) + "% of the " + (a1.reserves < 0 ? "fall" : "rise") + ")" : ""; };
+  $("headline").textContent = headline(D, R, res);
   $("answers").innerHTML =
-    card("Are bank reserves rising or falling?", rw.word, '<p><b class="num">' + usd(res.level) + '</b> on Wednesday, <b class="num">' + dusd(res.d1) + "</b> in the week (" + sgn(rw.pct, 1, "%") + ").</p><p>4 weeks: <b class=\"num\">" + dusd(res.d4) + "</b>. Weekly average: <b class=\"num\">" + usd(avg.level) + "</b>, " + dusd(avg.d1) + ".</p>") +
-    card("What moved them?", top[0].name, "<p>" + top.map(moverText).join(".<br>") + ".</p>") +
-    card("Is there a dollar funding squeeze?", chip(st.state), "<p>" + (st.state === "INCOMPLETE" ? "Current data is missing. No reading." : hot.length ? hot.map(function (g) { return "<b>" + g.name + "</b> " + g.state.toLowerCase(); }).join(", ") + "." : "None of the six gauges is unusual.") + ' SOFR is <b class="num">' + sgn(sofr.last, 0) + " bp</b> from IORB (" + day(sofr.as_of) + ").</p>" + (st.calendar ? "<p>" + st.calendar + ": pressure around this date is usual.</p>" : "")) +
-    card("If the dollar moves, where do I look?", st.state === "INCOMPLETE" ? "No reading yet" : calm ? "Not funding" : "Check funding first", "<p>" + (st.state === "INCOMPLETE" ? "Wait for the missing series." : calm ? "This page shows no squeeze that explains a dollar move. Look at rates in <b>POL</b> and <b>IYDT-2Y</b>, risk in <b>RISK-G8</b> and offshore dollars in <b>XCCY</b>." : "There is pressure here. See whether <b>XCCY</b> and <b>RISK-G8</b> confirm it before you credit rates in <b>POL</b> or <b>IYDT-2Y</b>.") + "</p>") +
-    (late ? '<div class="card" style="grid-column:1/-1;border-color:var(--crit)"><p><b>Some series are late.</b> See section 11 before using these answers.</p></div>' : "");
+    card("Are bank reserves rising or falling?", R.balance ? rw.word : "OUT OF DATE", '<p><b class="num">' + usd(res.level) + "</b> on " + day(res.as_of) + ', <b class="num">' + dusd(res.d1) + "</b> in the week (" + sgn(rw.pct, 1, "%") + ").</p><p>4 weeks: <b class=\"num\">" + dusd(res.d4) + "</b>. 13 weeks: <b class=\"num\">" + dusd(res.d13) + "</b>.</p><p>Weekly average: <b class=\"num\">" + usd(avg.level) + "</b>, " + dusd(avg.d1) + ".</p>") +
+    card("What moved them?", R.balance ? top[0].name : "OUT OF DATE", "<p>" + top.map(function (x) { return moverText(x) + share(x); }).join(".<br>") + ".</p>") +
+    card("Is there a dollar funding squeeze?", chip(R.state), "<p>" + (inc ? "Current data is missing. No reading." : hot.length ? hot.map(function (g) { return "<b>" + g.name + "</b> " + g.state.toLowerCase(); }).join(", ") + "." : "No gauge is unusual.") + offText + "</p><p>SOFR is <b class=\"num\">" + sgn(sofr.last, 0) + " bp</b> from IORB (" + day(sofr.as_of) + ").</p>" + (st.calendar ? "<p>" + st.calendar + ": pressure around this date is usual.</p>" : "")) +
+    card("If the dollar moves, where do I look?", inc ? "No reading yet" : calm ? "Not funding" : "Check funding first", "<p>" + (inc ? "Wait for the missing series." : calm ? "This page shows no squeeze that explains a dollar move. Look at rates in <b>POL</b> and <b>IYDT-2Y</b>, risk in <b>RISK-G8</b> and offshore dollars in <b>XCCY</b>." : "There is pressure here. See whether <b>XCCY</b> and <b>RISK-G8</b> confirm it before you credit rates in <b>POL</b> or <b>IYDT-2Y</b>.") + "</p>");
 
   /* 02 */
   function att(k) {
@@ -146,22 +177,24 @@ function paint(D) {
   chart("c_res", {label: "Reserve balances and net liquidity", h: 320, dates: dates, fmt: fT, series: [{name: "Reserves", color: BLUE, v: T("WRBWFRBL")}, {name: "Net liquidity", color: ORANGE, v: T("NETLIQ")}]});
   var dv = D.divergence, other = res.d1 - nl.d1;
   $("div").innerHTML = "<h3>Do they agree this week?</h3><div class=\"sub\">Wednesday to Wednesday</div><div class=\"a\" style=\"margin-top:10px\">" + (dv.now ? "No: opposite signs" : "Yes: same direction") + "</div><table>" +
-    row([td("Reserves"), td(usd(res.level), 1), td(dusd(res.d1), 1)]) + row([td("Net liquidity"), td(usd(nl.level), 1), td(dusd(nl.d1), 1)]) + row([td("Gap explained by currency, foreign repo pool and other items"), td("", 1), td(dusd(other), 1)]) +
-    '</table><p class="note">They moved in opposite directions in <b>' + dv.opposite_52w + "</b> of the last 52 weeks and in " + dv.opposite + " of " + dv.weeks + " since 2015. When they disagree, trust reserves.</p>";
+    row([th(""), th("Level", 1), th("1 week", 1), th("13 weeks", 1)]) + row([td("Reserves"), td(usd(res.level), 1), td(dusd(res.d1), 1), td(dusd(res.d13), 1)]) + row([td("Net liquidity"), td(usd(nl.level), 1), td(dusd(nl.d1), 1), td(dusd(nl.d13), 1)]) + row([td("Difference: currency, foreign repo pool and other items"), td("", 1), td(dusd(other), 1), td(dusd(res.d13 - nl.d13), 1)]) +
+    '</table><p class="note">They moved in opposite directions in <b>' + dv.opposite_52w + "</b> of the last 52 weeks and in " + dv.opposite + " of " + dv.weeks + " since 2015. Over 13 weeks they " + (res.d13 * nl.d13 < 0 ? "<b>disagree</b> now" : "agree now") + ". When they disagree, trust reserves.</p>";
 
   /* 04 */
-  $("adq").innerHTML = ["assets", "deposits", "gdp"].map(function (k) { var a = D.adequacy[k]; return '<div class="card"><h3>' + a.name + (a.est ? '<span class="est">EST</span>' : "") + '</h3><div class="sub">' + day(a.as_of) + (a.est ? " · GDP of the quarter from " + day(a.denominator_as_of) : "") + '</div><div class="big num">' + fp(a.value) + '</div><p><b class="num">' + sgn(a.value - a.sep2019, 1) + '</b> points against 18 Sep 2019. Higher than ' + f(a.pct_all, 0) + "% of the weeks since 2015.</p><div id=\"c_" + k + '"></div></div>'; }).join("");
+  $("adq").innerHTML = ["assets", "deposits", "gdp"].map(function (k) { var a = D.adequacy[k]; return '<div class="card"><h3>' + a.name + (a.est ? '<span class="est">EST</span>' : "") + '</h3><div class="sub">' + day(a.as_of) + (a.est ? " · GDP of the quarter from " + day(a.denominator_as_of) : "") + " · revised data" + '</div><div class="big num">' + fp(a.value) + '</div><p><b class="num">' + sgn(a.value - a.sep2019, 1) + '</b> points against 18 Sep 2019. Higher than ' + f(a.pct_all, 0) + "% of the weeks since 2015.</p><div id=\"c_" + k + '"></div></div>'; }).join("");
   ["assets", "deposits", "gdp"].forEach(function (k) { var a = D.adequacy[k]; chart("c_" + k, {label: a.name, h: 230, dates: dates, fmt: fp, ref: {y: a.sep2019, label: "18 Sep 2019"}, series: [{name: "Ratio, %", color: BLUE, v: a.col}]}); });
 
   /* 05 */
   var dl = DY.dates.length - 1;
   while (dl > 0 && !ok(DY.cols.disp[dl])) dl--;
-  $("stress").innerHTML = "<h3>Funding state</h3><div class=\"sub\">Rates up to " + day(st.as_of) + '</div><div class="a" style="margin:12px 0">' + chip(st.state) + "</div><p>" + (st.state === "INCOMPLETE" ? "Current data is missing. No reading." : hot.length ? "Unusual now: " + hot.map(function (g) { return "<b>" + g.name + "</b>"; }).join(", ") + "." : "No gauge is unusual.") + near.map(function (g) { return " <b>" + g.name + "</b> is in the top 5% of its three years but has not crossed into the stress side."; }).join("") + (st.calendar ? " " + st.calendar + ": pressure around this date is usual." : "") + '</p><p style="margin-top:8px">SOFR volume <b class="num">' + usd(DY.cols.vol[dl]) + '</b>. Spread between the dearest and cheapest 1% of trades <b class="num">' + f(DY.cols.disp[dl], 0) + " bp</b>.</p>";
+  $("stress").innerHTML = "<h3>Funding state</h3><div class=\"sub\">Common date of the reading: " + day(st.as_of) + '</div><div class="a" style="margin:12px 0">' + chip(R.state) + "</div><p>" + (inc ? "Current data is missing. No reading." : hot.length ? "Unusual now: " + hot.map(function (g) { return "<b>" + g.name + "</b>"; }).join(", ") + "." : "No gauge is unusual.") + offText + near.map(function (g) { return " <b>" + g.name + "</b> is high for its three years (percentile " + f(g.pct3y, 0) + ")."; }).join("") + (st.calendar ? " " + st.calendar + ": pressure around this date is usual." : "") + "</p>" +
+    st.later.map(function (x) { return '<p style="margin-top:8px">After that date, not judged yet: <b>' + x.name + "</b> " + day(x.date) + ', <b class="num">' + usd(x.value) + "</b>.</p>"; }).join("") +
+    '<p style="margin-top:8px">SOFR volume <b class="num">' + usd(DY.cols.vol[dl]) + '</b>. Spread between the dearest and cheapest 1% of trades <b class="num">' + f(DY.cols.disp[dl], 0) + " bp</b>.</p>";
   var cnt = {}; st.history.forEach(function (h) { cnt[h[1]] = (cnt[h[1]] || 0) + 1; });
   $("strip").innerHTML = '<div class="strip">' + st.history.map(function (h) { return '<span title="' + day(h[0]) + ": " + h[1] + '" style="background:' + STRIP[h[1]] + '"></span>'; }).join("") + '</div><div style="display:flex;justify-content:space-between;color:var(--t3);font-size:15.5px;margin-top:5px"><span>' + day(st.history[0][0]) + "</span><span>" + day(st.history[st.history.length - 1][0]) + '</span></div><div class="key">' + Object.keys(STRIP).filter(function (k) { return cnt[k]; }).map(function (k) { return '<span><i style="height:12px;vertical-align:-1px;background:' + STRIP[k] + '"></i>' + k + " " + cnt[k] + "</span>"; }).join("") + "</div>";
   var val = function (g, v) { return !ok(v) ? "—" : g.unit === "bp" ? sgn(v, 0, " bp") : usd(v); };
-  $("gauges").innerHTML = "<thead>" + row([th("Gauge"), th("Family"), th("Latest", 1), th("Date", 1), th("Value judged", 1), th("3-year percentile", 1), th("Stress side starts", 1), th("State")]) + "</thead><tbody>" + st.gauges.map(function (g) {
-    return row([td(g.name), td(g.family === "price" ? "Price" : "Facility"), td(val(g, g.last), 1), td(g.as_of ? day(g.as_of) : "—", 1), td(val(g, g.judged), 1), td(ok(g.pct3y) ? f(g.pct3y, 0) : "—", 1), td((g.anchor_op === ">" ? "above " : "from ") + (g.unit === "bp" ? "0 bp" : usd(g.anchor)), 1), td(chip(g.state))]); }).join("") + "</tbody>";
+  $("gauges").innerHTML = "<thead>" + row([th("Gauge"), th("Family"), th("Latest", 1), th("Date", 1), th("Value judged", 1), th("3-year percentile", 1), th("Stress side starts", 1), th("State")]) + "</thead><tbody>" + R.gauges.map(function (g) {
+    return row([td(g.name), td(g.family === "price" ? "Price" : "Facility"), td(val(g, g.last), 1), td(g.as_of ? day(g.as_of) : "—", 1), td(val(g, g.judged), 1), td(ok(g.pct3y) ? f(g.pct3y, 0) : "—", 1), td((g.anchor_op === ">" ? "above " : "from ") + (g.unit === "bp" ? "0 bp" : usd(g.anchor)), 1), td(chip(g.state) + (g.why ? " " + g.why : ""))]); }).join("") + "</tbody>";
   $("gnote").textContent = "A high percentile alone is not stress: the gauge must also be on the stress side of its anchor. For facilities the anchor is 0.1% of reserves, so a jump from a tiny base does not count.";
   var dc = DY.cols, dB = function (k) { return dc[k].map(function (v) { return ok(v) ? v / 1e3 : v; }); };
   chart("c_sofr", {label: "SOFR and EFFR against IORB", dates: DY.dates, fmt: fbp, zero: 1, series: [{name: "SOFR − IORB", color: BLUE, v: dc.sofr_iorb}, {name: "EFFR − IORB", color: ORANGE, v: dc.effr_iorb}]});
@@ -174,8 +207,8 @@ function paint(D) {
     return row([td(m.name), td(f(m.level / 1000, 1), 1)].concat(["d1", "d4", "d13", "d52", "accel"].map(function (k) { return td(ok(m[k]) ? bn(m[k]) : "—", 1); }), [td(sgn(m.z52, 1), 1), td(ok(m.pct3y) ? f(m.pct3y, 0) : "—", 1), td(m.streak ? Math.abs(m.streak) + (m.streak > 0 ? " up" : " down") : "0", 1)])); }).join("") + "</tbody>";
 
   /* 07 */
-  var bs = [["WALCL", "Fed total assets", "$ trillions", T, fT], ["TREAST", "Treasuries held by the Fed", "$ trillions", T, fT], ["WSHOMCB", "Mortgage-backed securities held by the Fed", "$ trillions", T, fT], ["WDTGAL", "Treasury account (TGA)", "$ billions", B, fB], ["WLRRAOL", "ON RRP", "$ billions", B, fB], ["WLRRAFOIAL", "Foreign official repo pool", "$ billions", B, fB]];
-  $("bs").innerHTML = bs.map(function (b) { var m = M[b[0]]; return '<div class="card"><h3>' + b[1] + '</h3><div class="sub">Wednesday level, ' + b[2] + '</div><p style="margin-top:6px"><b class="num" style="font-size:22px">' + usd(m.level) + "</b> &nbsp;1 week " + dusd(m.d1) + " · 13 weeks " + dusd(m.d13) + "</p>" + (b[0] === "WLRRAOL" ? "<p>Latest daily operation, " + day(D.status.find(function (s) { return s.id === "RRPONTTLD"; }).last) + ": <b class=\"num\">" + usd(D.status.find(function (s) { return s.id === "RRPONTTLD"; }).value) + "</b></p>" : b[0] === "WDTGAL" ? "<p>Weekly average: <b class=\"num\">" + usd(M.WTREGEN.level) + "</b>, " + dusd(M.WTREGEN.d1) + " in the week</p>" : "") + '<div id="b_' + b[0] + '"></div></div>'; }).join("");
+  var bs = [["WALCL", "Fed total assets", "$ trillions", T, fT], ["TREAST", "Treasuries held by the Fed", "$ trillions", T, fT], ["WSHOMCB", "Mortgage-backed securities held by the Fed", "$ trillions", T, fT], ["WDTGAL", "Treasury account (TGA)", "$ billions", B, fB], ["WLRRAOL", "Reverse repos, others", "$ billions", B, fB], ["WLRRAFOIAL", "Foreign official repo pool", "$ billions", B, fB]];
+  $("bs").innerHTML = bs.map(function (b) { var m = M[b[0]]; return '<div class="card"><h3>' + b[1] + '</h3><div class="sub">Wednesday level, ' + b[2] + '</div><p style="margin-top:6px"><b class="num" style="font-size:22px">' + usd(m.level) + "</b> &nbsp;1 week " + dusd(m.d1) + " · 13 weeks " + dusd(m.d13) + "</p>" + (b[0] === "WLRRAOL" ? "<p>Of which the ON RRP facility, latest operation " + day(D.status.find(function (s) { return s.id === "RRPONTTLD"; }).last) + ": <b class=\"num\">" + usd(D.status.find(function (s) { return s.id === "RRPONTTLD"; }).value) + "</b></p>" : b[0] === "WDTGAL" ? "<p>Weekly average: <b class=\"num\">" + usd(M.WTREGEN.level) + "</b>, " + dusd(M.WTREGEN.d1) + " in the week</p>" : "") + '<div id="b_' + b[0] + '"></div></div>'; }).join("");
   bs.forEach(function (b) { chart("b_" + b[0], {label: b[1], h: 220, dates: dates, fmt: b[4], series: [{name: b[1], color: BLUE, v: b[3](b[0])}]}); });
 
   /* 08 */
@@ -184,10 +217,12 @@ function paint(D) {
   $("cus").innerHTML = "<h3>Movement</h3><div class=\"sub\">" + day(cu.as_of) + '</div><div class="big num">' + usd(cu.level) + "</div><table>" + [["1 week", cu.d1], ["4 weeks", cu.d4], ["13 weeks", cu.d13], ["52 weeks", cu.d52]].map(function (x) { return row([td(x[0]), td(dusd(x[1]), 1)]); }).join("") + row([td("Z of this week’s move"), td(sgn(cu.z52, 1), 1)]) + row([td("3-year percentile"), td(f(cu.pct3y, 0), 1)]) + "</table><p class=\"note\">" + (cu.d4 < 0 && cu.d13 < 0 ? "Falling over 4 and 13 weeks." : cu.d4 > 0 && cu.d13 > 0 ? "Rising over 4 and 13 weeks." : "4 and 13 weeks disagree: no clear trend.") + " TIC data from the Treasury is the later check.</p>";
 
   /* 09 */
-  $("scen").innerHTML = conditions(D).map(function (s) { var h = s.here.filter(function (x) { return x[1]; }).length; return '<div class="card"><h3>' + s.name + '</h3><div class="sub">Measured here: ' + h + " of " + s.here.length + '</div><ul class="cond">' + s.here.map(function (x) { return '<li class="' + (x[1] ? "hit" : "miss") + '">' + (x[1] ? "✓ " : "✗ ") + x[0] + "</li>"; }).join("") + "</ul><p>Check in the suite: <b>" + s.suite + '</b></p><p style="margin-top:6px">' + s.read + "</p></div>"; }).join("");
+  $("scen").innerHTML = conditions(D, R).map(function (s) {
+    var on = s.status === "OBSERVED HERE" || s.status === "PARTIAL MATCH";
+    return '<div class="card"' + (on ? ' style="border-color:var(--gold)"' : "") + "><h3>" + s.name + '</h3><div style="margin:8px 0">' + chip(s.status) + (on ? ' <span class="chip sx">EXTERNAL CONFIRMATION REQUIRED</span>' : "") + '</div><ul class="cond">' + s.here.map(function (x, i) { return '<li class="' + (x[1] ? "hit" : "miss") + '">' + (x[1] ? "✓ " : "✗ ") + x[0] + (i ? "" : " (defines the scenario)") + "</li>"; }).join("") + "</ul><p>Confirm in: <b>" + s.suite + '</b></p><p style="margin-top:6px">What it would mean: ' + s.read + "</p></div>"; }).join("");
 
   /* 10 */
-  var HC = [["WALCL", "Fed assets"], ["TREAST", "Treasuries"], ["WSHOMCB", "MBS"], ["WLCFLPCL", "Primary credit"], ["WLFN", "Currency"], ["WDTGAL", "TGA"], ["WLRRAOL", "ON RRP"], ["WLRRAFOIAL", "Foreign repo pool"], ["WRBWFRBL", "Reserves"], ["NETLIQ", "Net liquidity"]];
+  var HC = [["WALCL", "Fed assets"], ["TREAST", "Treasuries"], ["WSHOMCB", "MBS"], ["WLCFLPCL", "Primary credit"], ["WLFN", "Currency"], ["WDTGAL", "TGA"], ["WLRRAOL", "Reverse repos, others"], ["WLRRAFOIAL", "Foreign repo pool"], ["WRBWFRBL", "Reserves"], ["NETLIQ", "Net liquidity"]];
   var hist = function (lim) {
     var o = ""; for (var i = n - 1; i >= Math.max(0, n - lim); i--) { var g = function (k) { return i ? (C[k][i] - C[k][i - 1]) : null; };
       o += row([td(dates[i])].concat(HC.map(function (h) { return td(f(C[h[0]][i] / 1000, 1), 1); }), [td(i ? bn(g("WRBWFRBL")) : "—", 1), td(i ? bn(g("NETLIQ")) : "—", 1), td(i ? sgn(100 * g("NETLIQ") / C.NETLIQ[i - 1], 2, "%") : "—", 1)])); }
@@ -197,16 +232,17 @@ function paint(D) {
   $("csv").onclick = function () { var ks = Object.keys(C), t = "wednesday," + ks.join(",") + "\n" + dates.map(function (d, i) { return d + "," + ks.map(function (k) { return C[k][i]; }).join(","); }).join("\n"); var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], {type: "text/csv"})); a.download = "usd_liquidity_desk_" + D.as_of + ".csv"; a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000); };
 
   /* 11 */
-  var tz = function (iso) { return new Date(iso).toLocaleString("en-GB", {timeZone: "Africa/Malabo", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}); };
-  function health() {
-    var t = Date.now(), c = {FRESH: 0, DUE: 0, LATE: 0};
-    $("stat").innerHTML = "<thead>" + row([th("Series"), th("FRED code"), th("Source"), th("Frequency"), th("Basis"), th("Latest", 1), th("Date", 1), th("Next one due (Malabo)", 1), th("State")]) + "</thead><tbody>" + D.status.map(function (s) { var x = live(s, t); c[x]++; return row([td(s.name), td(s.id), td(s.source), td(LEGEND[s.freq]), td(s.basis), td(s.unit === "pct" ? s.value.toFixed(2) + "%" : usd(s.value), 1), td(day(s.last), 1), td(tz(s.due), 1), td(chip(x))]); }).join("") + "</tbody>";
-    $("health").innerHTML = "Data: <b>" + c.FRESH + " fresh</b>" + (c.DUE ? " · <b class=\"s1\">" + c.DUE + " due</b>" : "") + (c.LATE ? " · <b class=\"s3\">" + c.LATE + " late</b>" : "");
-    var nx = D.next_release; if (nx) { var ms = Date.parse(nx.at) - t, h = Math.floor(ms / 36e5); $("next").innerHTML = tz(nx.at) + " Malabo" + (ms > 0 ? " (in " + (h >= 48 ? Math.floor(h / 24) + " days" : h + "h " + Math.floor(ms % 36e5 / 6e4) + "m") + ")" : " (time passed, waiting for the file)") + (nx.official ? "" : '<span class="est">EST</span>'); }
-  }
-  health(); setInterval(health, 6e4);
-  $("rev").innerHTML = D.revision_log.length ? D.revision_log.slice(0, 6).map(function (r) { var x = r.items[0]; return "<p>Seen " + day(r.seen) + ": <b>" + r.n + "</b> past value" + (r.n > 1 ? "s" : "") + " changed. " + x.series + " " + day(x.date) + ": " + "$" + f(x.old, 0) + "M → $" + f(x.new, 0) + "M" + ".</p>"; }).join("") : '<p style="margin-top:6px">None since this file was first published. When the Fed changes a past value, it is listed here.</p>';
+  $("checks").innerHTML = "<thead>" + row([th("Line checked"), th("Against"), th("Weeks", 1), th("Largest difference ever", 1), th("This week", 1)]) + "</thead><tbody>" + D.checks.map(function (c) { return row([td(c.name), td(c.lines), td(f(c.weeks, 0), 1), td("$" + f(c.max, 0) + "M", 1), td("$" + f(c.last, 0) + "M", 1)]); }).join("") + "</tbody>";
+  $("rev").innerHTML = D.revision_log.length ? D.revision_log.slice(0, 6).map(function (r) { var x = r.items[0]; return "<p>Seen " + day(r.seen) + ": <b>" + r.n + "</b> past value" + (r.n > 1 ? "s" : "") + " changed. " + x.series + " " + day(x.date) + ": $" + f(x.old, 0) + "M → $" + f(x.new, 0) + "M.</p>"; }).join("") : '<p style="margin-top:6px">None since this file was first published. When the Fed changes a past value, it is listed here.</p>';
   $("foot").textContent = "Engine v" + D.version + " · file built " + tz(D.generated_at) + " Malabo · sources: Federal Reserve H.4.1 and H.8, New York Fed and BEA, through FRED · context only, VOTE 0.";
+}
+function tz(iso) { return new Date(iso).toLocaleString("en-GB", {timeZone: "Africa/Malabo", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}); }
+function health(D, R, t) {
+  var c = {FRESH: 0, DUE: 0, LATE: 0};
+  $("stat").innerHTML = "<thead>" + row([th("Series"), th("FRED code"), th("Source"), th("Frequency"), th("Basis"), th("Latest", 1), th("Date", 1), th("Next one due (Malabo)", 1), th("State")]) + "</thead><tbody>" + D.status.map(function (s) { var x = R.status[s.id]; c[x]++; return row([td(s.name), td(s.id), td(s.source), td(LEGEND[s.freq]), td(s.basis), td(s.unit === "pct" ? s.value.toFixed(2) + "%" : usd(s.value), 1), td(day(s.last), 1), td(tz(s.due), 1), td(chip(x))]); }).join("") + "</tbody>";
+  $("health").innerHTML = "Data: <b>" + c.FRESH + " fresh</b>" + (c.DUE ? " · <b class=\"s1\">" + c.DUE + " due</b>" : "") + (c.LATE ? " · <b class=\"s3\">" + c.LATE + " late</b>" : "");
+  $("latebox").hidden = !c.LATE;
+  var nx = D.next_release; if (nx) { var ms = Date.parse(nx.at) - t, h = Math.floor(ms / 36e5); $("next").innerHTML = tz(nx.at) + " Malabo" + (ms > 0 ? " (in " + (h >= 48 ? Math.floor(h / 24) + " days" : h + "h " + Math.floor(ms % 36e5 / 6e4) + "m") + ")" : " (time passed, waiting for the file)") + (nx.official ? "" : '<span class="est">EST</span>'); }
 }
 function ranges() {
   [].forEach.call(document.querySelectorAll(".rng"), function (el) {
@@ -217,11 +253,24 @@ function ranges() {
 function redraw() { charts.forEach(function (c) { draw(c[0], c[1]); }); }
 function clock() { var o = function (z) { return new Date().toLocaleTimeString("en-GB", {timeZone: z, hour: "2-digit", minute: "2-digit"}); }; $("clock").textContent = o("Africa/Malabo") + " Malabo · " + o("America/New_York") + " New York"; }
 async function get(url) { var c = new AbortController(), t = setTimeout(function () { c.abort(); }, 15000); try { var r = await fetch(url, {signal: c.signal, cache: "no-cache"}); if (!r.ok) throw new Error("HTTP " + r.status); var d = await r.json(); if (d.schema !== "usd-liquidity-desk-v1") throw new Error("unexpected file"); return d; } finally { clearTimeout(t); } }
+var DATA = null, painted = "";
+/* Every minute the reading is worked out again with the clock. If anything changed, the whole page is painted again. */
+function tick() {
+  var now = Date.now(), R = reading(DATA, now);
+  if (R.key !== painted) { paint(DATA, R); painted = R.key; }
+  health(DATA, R, now);
+}
+async function load() {
+  var local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname), own = "data/usd_liquidity_desk.json";
+  if (root.USD_DESK_DATA) return root.USD_DESK_DATA;
+  try { return await get(local ? own : RAW); } catch (e) { return await get(own); }
+}
 (async function () {
   clock(); setInterval(clock, 1e4);
-  var local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname), own = "data/usd_liquidity_desk.json", D;
-  try { D = root.USD_DESK_DATA || await get(local ? own : RAW); } catch (e) { try { D = await get(own); } catch (e2) { $("asof").textContent = "No data"; $("fail").textContent = "The data file could not be read (" + e.message + "). No numbers are shown. Reload in a few minutes."; $("fail").style.display = "block"; return; } }
-  $("body").hidden = false; ranges(); paint(D);
+  try { DATA = await load(); } catch (e) { $("asof").textContent = "No data"; $("fail").textContent = "The data file could not be read (" + e.message + "). No numbers are shown. Reload in a few minutes."; $("fail").style.display = "block"; return; }
+  $("body").hidden = false; ranges(); tick(); setInterval(tick, 6e4);
+  /* A page left open picks up new files by itself; an older copy never replaces a newer one. */
+  setInterval(async function () { try { var d = await load(); if (d.generated_at > DATA.generated_at) { DATA = d; tick(); } } catch (e) { /* keep the current file; its dates tell its age */ } }, 6e5);
   var w = innerWidth, t; addEventListener("resize", function () { if (innerWidth === w) return; w = innerWidth; clearTimeout(t); t = setTimeout(redraw, 150); });
   if (location.hash) { var s = document.querySelector(location.hash); if (s) s.scrollIntoView(); }
 })();

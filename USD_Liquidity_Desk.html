@@ -17,11 +17,12 @@ body{font-family:'IBM Plex Sans Condensed',system-ui,sans-serif;font-size:18px;l
 .wrap{max-width:1440px;margin:0 auto;padding:0 28px}
 header{padding:24px 0 16px}
 h1{font-size:32px;font-weight:700;letter-spacing:-.01em;line-height:1.15}h1 b{color:var(--gold)}
+.card p .num{white-space:nowrap}
 .meta{color:var(--t2);font-size:17px;margin-top:6px}.meta .num{color:var(--t1);font-size:16px}
 .pills{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
 .pill{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 12px;font-size:16px;color:var(--t2);text-decoration:none}
 .pill b{color:var(--t1);font-weight:600}.pill b.s1{color:var(--warn)}.pill b.s3{color:#ff7a7e}a.pill{color:var(--gold)}a.pill:hover{border-color:var(--gold)}
-nav{position:sticky;top:0;z-index:20;background:rgba(9,13,19,.96);border-block:1px solid var(--line)}
+nav{position:sticky;top:0;z-index:20;background:#090d13;border-block:1px solid var(--line)}
 nav .wrap{display:flex;gap:4px;overflow-x:auto}
 nav a{color:var(--t2);text-decoration:none;font-weight:600;font-size:15.5px;padding:13px 9px;white-space:nowrap}nav a:hover{color:var(--gold)}
 section{padding:34px 0 6px}
@@ -60,7 +61,7 @@ button[aria-pressed=true]{color:#0b0f16;background:var(--gold);border-color:var(
 #fail{display:none;background:#3a1215;border:1px solid var(--crit);border-radius:10px;padding:16px 20px;margin:20px 0;font-weight:600}
 footer{color:var(--t3);font-size:15.5px;padding:30px 0 50px}
 @media(max-width:1100px){.g4,.g3{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:760px){.wrap{padding:0 16px}.g2,.g3,.g4{grid-template-columns:minmax(0,1fr)}h1{font-size:27px}.bar{grid-template-columns:118px 1fr 78px;gap:8px;font-size:16px}.a{font-size:25px}}
+@media(max-width:760px){.wrap{padding:0 16px}.g2,.g3,.g4{grid-template-columns:minmax(0,1fr)}h1{font-size:27px}th,td{padding-right:8px}td.n{font-size:14.5px}td.n:last-child,th.n:last-child{padding-right:0}.bar{grid-template-columns:118px 1fr 78px;gap:8px;font-size:16px}.a{font-size:25px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
 </head>
@@ -72,10 +73,10 @@ footer{color:var(--t3);font-size:15.5px;padding:30px 0 50px}
 </header></div>
 <nav aria-label="Sections"><div class="wrap"><a href="#s1">01 Answers</a><a href="#s2">02 What moved reserves</a><a href="#s3">03 Reserves vs net liquidity</a><a href="#s4">04 Adequacy</a><a href="#s5">05 Funding stress</a><a href="#s6">06 Momentum</a><a href="#s7">07 Balance sheet</a><a href="#s8">08 Custody</a><a href="#s9">09 Scenarios</a><a href="#s10">10 History</a><a href="#s11">11 Data &amp; rules</a></div></nav>
 <main class="wrap"><div id="fail" role="alert"></div><div id="body" hidden>
-<section id="s1"><h2><i>01</i>The four answers</h2><p class="lead">Read these first. Everything below is the evidence.</p><div class="g g4" id="answers"></div></section>
+<section id="s1"><h2><i>01</i>The four answers</h2><p class="lead" id="headline" style="color:var(--t1);font-size:20px"></p><div class="card" id="latebox" hidden style="border-color:var(--crit);margin-bottom:16px"><p><b>Some series are late.</b> They no longer take part in the reading. See section 11.</p></div><div class="g g4" id="answers"></div></section>
 <section id="s2"><h2><i>02</i>What moved bank reserves</h2><p class="lead">Every item of the Fed balance sheet, with the sign it has on reserves. All of them are Wednesday levels, so the bars add up to the change in reserves.</p>
 <div class="btns" id="attBtns" role="group" aria-label="Period"></div><div class="card" id="att"></div></section>
-<section id="s3"><h2><i>03</i>Reserves vs net liquidity</h2><p class="lead">Reserves are the fact. Net liquidity (Fed assets − TGA − ON RRP) is a market proxy that leaves out currency, the foreign repo pool and other deposits.</p>
+<section id="s3"><h2><i>03</i>Reserves vs net liquidity</h2><p class="lead">Reserves are the fact. Net liquidity (Fed assets − TGA − reverse repos with others) is a market proxy that leaves out currency, the foreign repo pool and other deposits.</p>
 <div class="btns rng"></div><div class="g g2"><div class="card"><h3>Reserve balances and net liquidity</h3><div class="sub">Wednesday level, $ trillions</div><div id="c_res"></div></div><div class="card" id="div"></div></div></section>
 <section id="s4"><h2><i>04</i>Are reserves enough for the size of the banks?</h2><p class="lead">A fixed dollar threshold ages as banks grow. These ratios do not. The dashed line marks 18 Sep 2019, in the week the repo market seized up. It is a reference, not a trigger.</p>
 <div class="btns rng"></div><div class="g g3" id="adq"></div></section>
@@ -88,15 +89,16 @@ footer{color:var(--t3);font-size:15.5px;padding:30px 0 50px}
 <div class="card"><h3>Standing Repo Facility</h3><div class="sub">$ billions, daily take-up. Before July 2021 these were ordinary Fed repo operations</div><div id="c_srf"></div></div>
 <div class="card"><h3>Primary credit and dollar swap lines</h3><div class="sub">$ billions, Wednesday level</div><div id="c_fac"></div></div></div></section>
 <section id="s6"><h2><i>06</i>Momentum</h2><p class="lead">$ billions. Acceleration is the 4-week change minus the 4-week change before it. Z compares this week’s move with the previous 52. Streak counts weeks in a row in the same direction.</p><div class="card scroll"><table id="mom"></table></div></section>
-<section id="s7"><h2><i>07</i>Fed balance sheet and drains</h2><p class="lead">Lens: when the Fed buys a bond it swaps one asset for another. Reserves go up, private net financial assets do not. Treasury spending is what creates them; that is measured in DTS Tracker.</p>
+<section id="s7"><h2><i>07</i>Fed balance sheet and drains</h2><p class="lead">Lens: reserves are an asset of the banks and a liability of the Fed. What matters is which operation moved them. When the Fed buys a bond, the private sector swaps one asset for another: reserves go up and its net financial assets do not. Treasury spending above taxes does add them. That split is measured in DTS Tracker.</p>
 <div class="btns rng"></div><div class="g g2" id="bs"></div></section>
 <section id="s8"><h2><i>08</i>Foreign official custody at the Fed</h2><p class="lead">US Treasuries held at the Fed for foreign central banks. A fall can be a change of custodian. On its own it proves neither sales nor de-dollarisation.</p>
 <div class="btns rng"></div><div class="g g2"><div class="card"><h3>Marketable Treasuries in custody</h3><div class="sub">Wednesday level, $ trillions</div><div id="c_cus"></div></div><div class="card" id="cus"></div></div></section>
-<section id="s9"><h2><i>09</i>Desk scenarios</h2><p class="lead">What this page measures is checked by itself, using the last weekly change. The rest you check in the suite. A match describes the week; it is not a signal.</p><div class="g g2" id="scen"></div></section>
+<section id="s9"><h2><i>09</i>Desk scenarios</h2><p class="lead">The page checks only what it measures, using the last weekly change. It does not receive the state of the suite, so nothing is confirmed until you look there. None of this is a signal.</p><div class="g g2" id="scen"></div></section>
 <section id="s10"><h2><i>10</i>Weekly history</h2><p class="lead">Wednesday levels, $ billions. All changes are Wednesday to Wednesday.</p><div class="btns"><button id="more">Show all weeks</button><button id="csv">Download CSV</button></div><div class="card scroll"><table id="hist"></table></div></section>
 <section id="s11"><h2><i>11</i>Data and rules</h2><p class="lead">FRESH: the latest value that should exist. DUE: publication time has passed and it is not here yet. LATE: more than one business day behind.</p>
 <div class="card scroll"><table id="stat"></table></div>
-<div class="g g2" style="margin-top:16px"><div class="card"><h3>Stress rules</h3><p style="margin-top:6px">Daily gauges use the second highest of the last three sessions, so one odd day does not count. <b>UNUSUAL</b>: on the stress side of its anchor and at or above the 95th percentile of its previous three years. <b>EXTREME</b>: 99th.</p>
+<div class="card scroll" style="margin-top:16px"><h3>Independent checks</h3><div class="sub">Each line against another line the Fed publishes. If one fails, the file is not published</div><table id="checks" style="margin-top:8px"></table></div>
+<div class="g g2" style="margin-top:16px"><div class="card"><h3>Stress rules</h3><p style="margin-top:6px">Daily gauges use the second highest of the last three sessions, so one odd day does not count. If one of those sessions is missing, the gauge has no reading. <b>UNUSUAL</b>: on the stress side of its anchor and at or above the 95th percentile of its previous three years (ties count half). <b>EXTREME</b>: 99th.</p>
 <p style="margin-top:8px"><b>NORMAL</b> none · <b>WATCH</b> one · <b>TIGHTENING</b> two or more in one family · <b>FUNDING STRESS</b> prices and facilities together · <b>SEVERE STRESS</b> an extreme in both families.</p>
 <p style="margin-top:8px">Severe means rare against its own three years. It is not a global crisis: that call belongs to RISK-G8. The gauge measures dollar funding, not bank health: in March 2023 it only reached WATCH.</p></div>
 <div class="card"><h3>Revisions seen</h3><div id="rev"></div></div></div></section>

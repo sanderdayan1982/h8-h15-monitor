@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""USD Liquidity Desk (H.4.1) engine v3.0.
+"""USD Liquidity Desk (H.4.1) engine v3.1.
 
 Rules: docs/USD_LIQUIDITY_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
 
@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-VERSION = "3.0"
+VERSION = "3.1"
 SCHEMA = "usd-liquidity-desk-v1"
 CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=%s&cosd=%s"
 CAL_URL = "https://fred.stlouisfed.org/releases/calendar?rid=20&vs=%s&ve=%s&view=week"
@@ -44,13 +44,20 @@ S = {
     "WORAL": ("Fed repo", "W", "Wednesday level", 1, "H.4.1"),
     "SWPT": ("Dollar swap lines", "W", "Wednesday level", 1, "H.4.1"),
     "WLFN": ("Currency (Fed notes)", "W", "Wednesday level", 1, "H.4.1"),
-    "WLRRAOL": ("ON RRP", "W", "Wednesday level", 1, "H.4.1"),
+    "WLRRAOL": ("Reverse repos, others", "W", "Wednesday level", 1, "H.4.1"),
     "WLRRAFOIAL": ("Foreign official repo pool", "W", "Wednesday level", 1, "H.4.1"),
     "WLRRAL": ("Reverse repo, total", "W", "Wednesday level", 1, "H.4.1"),
     "WLDLCL": ("Deposits, total", "W", "Wednesday level", 1, "H.4.1"),
     "WDTGAL": ("Treasury account (TGA)", "W", "Wednesday level", 1, "H.4.1"),
     "WLODL": ("Other deposits", "W", "Wednesday level", 1, "H.4.1"),
     "WRBWFRBL": ("Reserve balances", "W", "Wednesday level", 1, "H.4.1"),
+    "WLODLL": ("Reserve balances, table 5", "W", "Wednesday level", 1, "H.4.1"),
+    "WDFOL": ("Foreign official deposits", "W", "Wednesday level", 1, "H.4.1"),
+    "WSHOSHO": ("Securities held outright", "W", "Wednesday level", 1, "H.4.1"),
+    "WSHOFADSL": ("Federal agency debt", "W", "Wednesday level", 1, "H.4.1"),
+    "WUPSHO": ("Unamortized premiums", "W", "Wednesday level", 1, "H.4.1"),
+    "WUDSHO": ("Unamortized discounts", "W", "Wednesday level", 1, "H.4.1"),
+    "WSRLL": ("Securities, repo and loans, total", "W", "Wednesday level", 1, "H.4.1"),
     "WLTLECL": ("Total liabilities", "W", "Wednesday level", 1, "H.4.1"),
     "WCTCL": ("Total capital", "W", "Wednesday level", 1, "H.4.1"),
     "WRESBAL": ("Reserve balances, weekly average", "W", "Weekly average", 1, "H.4.1"),
@@ -59,8 +66,8 @@ S = {
     "TLAACBW027SBOG": ("Commercial bank assets", "H8", "Wednesday level, SA", 1000, "H.8"),
     "DPSACBW027SBOG": ("Commercial bank deposits", "H8", "Wednesday level, SA", 1000, "H.8"),
     "GDP": ("Nominal GDP", "Q", "Quarterly, annual rate, SA", 1000, "BEA"),
-    "RRPONTTLD": ("ON RRP, daily", "D", "Daily operation", 1000, "NY Fed"),
-    "RPONTTLD": ("Standing Repo Facility", "D", "Daily operation", 1000, "NY Fed"),
+    "RRPONTTLD": ("ON RRP facility", "O", "Daily operation", 1000, "NY Fed"),
+    "RPONTTLD": ("Standing Repo Facility", "O", "Daily operation", 1000, "NY Fed"),
     "SOFR": ("SOFR", "D", "Daily rate", None, "NY Fed"),
     "SOFR99": ("SOFR 99th percentile", "D", "Daily rate", None, "NY Fed"),
     "SOFR1": ("SOFR 1st percentile", "D", "Daily rate", None, "NY Fed"),
@@ -145,6 +152,34 @@ def is_bd(d):
     return d.weekday() < 5 and d not in holidays(d.year)
 
 
+def easter(y):
+    a, b, c = y % 19, y // 100, y % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    k = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    m = (a + 11 * h + 22 * k) // 451
+    return date(y, (h + k - 7 * m + 114) // 31, (h + k - 7 * m + 114) % 31 + 1)
+
+
+ONE_OFF = {date(2018, 12, 5)}  # national day of mourning, bond market closed
+
+
+def may_close(d):
+    """Business days on which the repo market can be shut: a value may be absent without being a gap."""
+    sat = d + timedelta(1)
+    return (d in ONE_OFF or d == easter(d.year) - timedelta(2)
+            or (d.weekday() == 4 and (sat.month, sat.day) in ((7, 4), (12, 25), (6, 19))))
+
+
+def gap(first, last, have):
+    """First session missing between two dates, both included; None if the run is complete."""
+    d = first
+    while d <= last:
+        if is_bd(d) and not may_close(d) and d.isoformat() not in have:
+            return d
+        d += timedelta(1)
+    return None
+
+
 def add_bd(d, n):
     step = 1 if n > 0 else -1
     while n:
@@ -210,6 +245,9 @@ def freshness(freq, last, now, rel):
     elif freq == "D":
         r = add_bd(add_bd(last, 1), 1)               # rate of day T is published on T+1
         due, grace = at_ny(r, 9, 30), at_ny(add_bd(r, 1), 9, 30)
+    elif freq == "O":                                # Fed operations are published the same day
+        r = add_bd(last, 1)
+        due, grace = at_ny(r, 15, 0), at_ny(add_bd(r, 1), 15, 0)
     else:                                            # policy rates are published for every day
         r = last + timedelta(1)
         due, grace = at_ny(r, 23, 59), at_ny(add_bd(r, 2), 23, 59)
@@ -235,8 +273,8 @@ def calendar_note(d):
 
 # ───────────── statistics ─────────────
 def pct_rank(window, v):
-    """Share of the window at or below v, 0-100."""
-    return 100.0 * sum(1 for x in window if x <= v) / len(window)
+    """Mid-rank percentile, 0-100: ties count half, so a value that never moves sits at 50."""
+    return 100.0 * sum(1.0 if x < v else 0.5 if x == v else 0.0 for x in window) / len(window)
 
 
 def momentum(dates, vals):
@@ -267,7 +305,7 @@ PARTS = [
     ("tsy", "Fed Treasuries", "assets"), ("mbs", "Fed MBS", "assets"), ("loans", "Fed loans", "assets"),
     ("repo", "Fed repo", "assets"), ("swaps", "Dollar swap lines", "assets"), ("oa", "Other Fed assets", "assets"),
     ("cur", "Currency", "liabilities"), ("tga", "Treasury account (TGA)", "liabilities"),
-    ("rrp", "ON RRP", "liabilities"), ("frp", "Foreign official repo pool", "liabilities"),
+    ("rrp", "Reverse repos, others", "liabilities"), ("frp", "Foreign official repo pool", "liabilities"),
     ("dep", "Other deposits", "liabilities"), ("ol", "Other liabilities and capital", "liabilities"),
 ]
 
@@ -285,16 +323,37 @@ def signed_parts(r, d):
     }
 
 
+CHECKS = [
+    # name, lines compared, tolerance in $ millions, difference
+    ("Assets = liabilities + capital", "Total assets against liabilities and capital", 5,
+     lambda g: g("WALCL") - g("WLTLECL") - g("WCTCL")),
+    ("Securities", "Treasuries, MBS and agency debt against securities held outright", 5,
+     lambda g: g("TREAST") + g("WSHOMCB") + g("WSHOFADSL") - g("WSHOSHO")),
+    ("Loans and repo", "Securities, premiums, discounts, repo and loans against their published total", 5,
+     lambda g: g("WSHOSHO") + g("WUPSHO") + g("WUDSHO") + g("WORAL") + g("WLCFLL") - g("WSRLL")),
+    ("Reverse repos", "Others and foreign official against the published total", 5,
+     lambda g: g("WLRRAOL") + g("WLRRAFOIAL") - g("WLRRAL")),
+    # the Fed's own tables differ by 79 (24-Feb-2021) and 92 (1-May-2024); 150 is 0.005 % of reserves
+    ("Reserves", "Reserves in table 1 against reserves in table 5", 150,
+     lambda g: g("WRBWFRBL") - g("WLODLL")),
+    ("Deposits", "Reserves (table 5), TGA, foreign official and other deposits against total deposits", 5,
+     lambda g: g("WLODLL") + g("WDTGAL") + g("WDFOL") + g("WLODL") - g("WLDLCL")),
+]
+TERM_DEPOSITS_END = "2019-09-04"  # until then banks also held term deposits, with no live series in FRED
+
+
 def check_balance(r, wed):
-    """Independent checks against published totals, $ millions."""
-    bad = []
-    for d in wed:
-        a = r["WALCL"][d] - r["WLTLECL"][d] - r["WCTCL"][d]
-        b = r["WLRRAL"][d] - r["WLRRAOL"][d] - r["WLRRAFOIAL"][d]
-        c = r["WLDLCL"][d] - r["WRBWFRBL"][d] - r["WDTGAL"][d] - r["WLODL"][d]
-        if abs(a) > 5 or abs(b) > 5 or c < -5:
-            bad.append((d, a, b, c))
-    return bad
+    """Each line against another published line. Returns (summary, failures)."""
+    out, bad = [], []
+    for name, lines, tol, f in CHECKS:
+        diffs = [(d, f(lambda s: r[s][d])) for d in wed if name != "Deposits" or d >= TERM_DEPOSITS_END]
+        fails = [(name, d, v) for d, v in diffs if abs(v) > tol]
+        if name == "Deposits":   # term deposits can only make the total larger
+            fails += [(name, d, v) for d in wed if d < TERM_DEPOSITS_END for v in [f(lambda s: r[s][d])] if v > tol]
+        out.append({"name": name, "lines": lines, "tolerance": tol, "weeks": len(diffs), "since": diffs[0][0],
+                    "last": diffs[-1][1], "max": max(abs(v) for _, v in diffs)})
+        bad += fails
+    return out, bad
 
 
 # ───────────── funding stress ─────────────
@@ -333,32 +392,54 @@ def spread(a, b):
     return {d: round((a[d] - b[d]) * 100, 2) for d in a if d in b}
 
 
+GAUGES = [
+    # key, name, family, kind, unit, anchor, series it needs
+    ("sofr_iorb", "SOFR − IORB", "price", "D", "bp", (">", 0), ("SOFR", "IORB")),
+    ("tail", "SOFR 99th pct − top of Fed range", "price", "D", "bp", (">", 0), ("SOFR99", "DFEDTARU")),
+    ("effr_iorb", "EFFR − IORB", "price", "D", "bp", (">=", 0), ("EFFR", "IORB")),
+    ("srf", "Standing Repo Facility", "facility", "D", "usd", (">=", None), ("RPONTTLD",)),
+    ("primary", "Primary credit", "facility", "W", "usd", (">=", None), ("WLCFLPCL",)),
+    ("swaps", "Dollar swap lines", "facility", "W", "usd", (">=", None), ("SWPT",)),
+]
+
+
 def gauge_series(r):
-    return {
-        "sofr_iorb": ("SOFR − IORB", "price", "D", spread(r["SOFR"], r["IORB"]), "bp", (">", 0)),
-        "tail": ("SOFR 99th pct − top of Fed range", "price", "D", spread(r["SOFR99"], r["DFEDTARU"]), "bp", (">", 0)),
-        "effr_iorb": ("EFFR − IORB", "price", "D", spread(r["EFFR"], r["IORB"]), "bp", (">=", 0)),
-        "srf": ("Standing Repo Facility", "facility", "D", r["RPONTTLD"], "usd", (">=", None)),
-        "primary": ("Primary credit", "facility", "W", r["WLCFLPCL"], "usd", (">=", None)),
-        "swaps": ("Dollar swap lines", "facility", "W", r["SWPT"], "usd", (">=", None)),
-    }
+    return {k: r[need[0]] if len(need) == 1 else spread(r[need[0]], r[need[1]]) for k, _, _, _, _, _, need in GAUGES}
 
 
-def stress_at(gs, reserves, day, stale=frozenset()):
-    """State with only what was dated on or before `day`."""
-    wk = [d for d in sorted(reserves) if d <= day]
+def cut_day(ser, stale=frozenset()):
+    """Common date of the reading: the last day that every price gauge still alive has reached."""
+    alive = [max(ser[g[0]]) for g in GAUGES if g[2] == "price" and g[0] not in stale]
+    return min(alive) if alive else max(max(ser[g[0]]) for g in GAUGES if g[2] == "price")
+
+
+def stress_at(ser, reserves, day, stale=frozenset()):
+    """State with only what was dated on or before `day`. A gauge needs its last three sessions with no gap."""
+    wk = sorted(d for d in reserves if d <= day)
     floor = 0.001 * reserves[wk[-1]]
     rows = []
-    for k, (name, fam, kind, ser, unit, (op, ref)) in gs.items():
-        ds = sorted(ser)
+    for k, name, fam, kind, unit, (op, ref), need in GAUGES:
+        s = ser[k]
+        ds = sorted(s)
         ds = ds[:bisect.bisect_right(ds, day)][-(760 if kind == "D" else 160):]
         anchor = (op, floor if ref is None else ref)
-        v, p, st = gauge_state(kind, [ser[d] for d in ds], anchor)
-        if k in stale or not ds:
-            st = "NO DATA"
-        rows.append({"key": k, "name": name, "family": fam, "unit": unit, "last": ser[ds[-1]] if ds else None,
+        v, p, st = gauge_state(kind, [s[d] for d in ds], anchor)
+        why = None
+        if k in stale:
+            why = "late data"
+        elif st == "NO DATA":
+            why = "short history"
+        elif kind == "D":
+            hole = gap(date.fromisoformat(ds[-3]), date.fromisoformat(day), s)
+            if hole:
+                why = "missing session, " + hole.isoformat()
+        elif ds[-1] < wk[-1]:
+            why = "missing week"
+        if why:
+            v, p, st = None, None, "NO DATA"
+        rows.append({"key": k, "name": name, "family": fam, "unit": unit, "last": s[ds[-1]] if ds else None,
                      "as_of": ds[-1] if ds else None, "judged": v, "pct3y": p, "anchor": anchor[1], "anchor_op": op,
-                     "state": st})
+                     "state": st, "why": why, "needs": list(need)})
     return stress_state([(x["family"], x["state"]) for x in rows]), rows
 
 
@@ -393,9 +474,9 @@ def revisions(old, cols, dates):
 
 def build(r, now, old=None, cal_fetcher=None):
     wed = wednesdays(r)
-    bad = check_balance(r, wed)
+    checks, bad = check_balance(r, wed)
     if bad:
-        raise DeskError("the Fed balance sheet does not close: %s" % (bad[:2],))
+        raise DeskError("two published lines disagree: %s" % (bad[:3],))
     as_of = wed[-1]
     if old and old.get("as_of", "") > as_of:
         raise DeskError("source is older (%s) than the published file (%s)" % (as_of, old["as_of"]))
@@ -425,20 +506,21 @@ def build(r, now, old=None, cal_fetcher=None):
     gdp_dates = sorted(r["GDP"])
 
     def gdp_at(d):
-        i = bisect.bisect_right(gdp_dates, d) - 1
-        return r["GDP"][gdp_dates[i]] if i >= 0 else None
+        # a quarter counts from the month after it is first published (quarter start + 4 months)
+        known = [q for q in gdp_dates if (date.fromisoformat(q) + timedelta(124)).replace(day=1).isoformat() <= d]
+        return known[-1] if known else None
 
     adq = {}
     for k, name, den in (("assets", "Reserves / bank assets", r["TLAACBW027SBOG"]),
                          ("deposits", "Reserves / bank deposits", r["DPSACBW027SBOG"]),
-                         ("gdp", "Reserves / GDP", {d: gdp_at(d) for d in wed})):
+                         ("gdp", "Reserves / GDP", {d: r["GDP"][gdp_at(d)] for d in wed if gdp_at(d)})):
         ser = [(d, 100 * r["WRBWFRBL"][d] / den[d]) for d in wed if den.get(d)]
         v = dict(ser)
         lo = min(ser, key=lambda x: x[1])
         adq[k] = {"name": name, "as_of": ser[-1][0], "value": ser[-1][1], "pct_all": pct_rank([x for _, x in ser], ser[-1][1]),
                   "sep2019": v.get("2019-09-18"), "min": lo[1], "min_date": lo[0], "since": ser[0][0],
                   "col": [None if d not in v else round(v[d], 3) for d in wed]}
-    adq["gdp"]["denominator_as_of"] = gdp_dates[-1]
+    adq["gdp"]["denominator_as_of"] = gdp_at(as_of)
     adq["gdp"]["est"] = True   # the quarter in progress uses the last published GDP
 
     # series status
@@ -452,11 +534,10 @@ def build(r, now, old=None, cal_fetcher=None):
                        "due": due.strftime(ISO), "late": late.strftime(ISO)})
 
     gs = gauge_series(r)
-    needs = {"sofr_iorb": ("SOFR",), "tail": ("SOFR99",), "effr_iorb": ("EFFR",), "srf": ("RPONTTLD",),
-             "primary": ("WLCFLPCL",), "swaps": ("SWPT",)}
-    stale = {k for k, ids in needs.items() if any(st_of[i] == "LATE" for i in ids)}
-    last_day = max(max(gs[k][3]) for k in ("sofr_iorb", "effr_iorb"))
-    state, gauges = stress_at(gs, r["WRBWFRBL"], max(last_day, as_of), stale)
+    stale = {g[0] for g in GAUGES if any(st_of[i] == "LATE" for i in g[6])}
+    last_day = cut_day(gs, stale)
+    state, gauges = stress_at(gs, r["WRBWFRBL"], last_day, stale)
+    later = [{"name": S["RPONTTLD"][0], "date": d, "value": v} for d, v in sorted(r["RPONTTLD"].items()) if d > last_day]
 
     # state of the last 260 sessions, each one only with data dated up to that day
     recent = sorted(d for d in r["SOFR"] if d <= last_day)[-260:]
@@ -465,7 +546,7 @@ def build(r, now, old=None, cal_fetcher=None):
     # daily table from the first SOFR date
     dd = sorted(d for d in set(r["SOFR"]) | set(r["EFFR"]) if d >= min(r["SOFR"]))
     look = lambda m: [m.get(d) for d in dd]
-    daily = {k: look(gs[k][3]) for k in ("sofr_iorb", "tail", "effr_iorb", "srf")}
+    daily = {k: look(gs[k]) for k in ("sofr_iorb", "tail", "effr_iorb", "srf")}
     daily["rrp"] = look(r["RRPONTTLD"])
     daily["disp"] = look(spread(r["SOFR99"], r["SOFR1"]))
     daily["vol"] = look(r["SOFRVOL"])
@@ -487,14 +568,24 @@ def build(r, now, old=None, cal_fetcher=None):
         "generated_at": now.astimezone(UTC).strftime(ISO),
         "next_release": None if not nxt else {"week": nxt[0].isoformat(), "at": at_ny(nxt[1], 16, 30).astimezone(UTC)
                                               .strftime(ISO), "official": nxt[2]},
-        "attribution": {str(n): attribution(n) for n in (1, 4, 13)},
+        "checks": checks, "attribution": {str(n): attribution(n) for n in (1, 4, 13)},
         "divergence": {"weeks": len(opp), "opposite": sum(opp), "opposite_52w": sum(opp[-52:]), "now": opp[-1]},
         "adequacy": adq, "stress": {"state": state, "gauges": gauges, "calendar": calendar_note(date.fromisoformat(last_day)),
-                                    "as_of": last_day, "history": past},
+                                    "as_of": last_day, "later": later, "history": past},
         "momentum": mom, "status": status, "revision_log": prev_log,
         "weekly": {"dates": wed, "cols": {k: [round(x) for x in v] for k, v in col.items()}},
         "daily": {"dates": dd, "cols": daily},
     }
+
+
+def replay(r, since="2019-04-15"):
+    """State of every session since the facility gauges can be read. Descriptive, with revised data."""
+    gs = gauge_series(r)
+    out = ["date,state," + ",".join(g[0] for g in GAUGES)]
+    for d in sorted(x for x in r["SOFR"] if x >= since and x <= cut_day(gs)):
+        state, rows = stress_at(gs, r["WRBWFRBL"], d)
+        out.append(",".join([d, state] + [x["state"] for x in rows]))
+    return "\n".join(out) + "\n"
 
 
 def substance(doc):
@@ -506,8 +597,13 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "..", "data", "usd_liquidity_desk.json"))
     ap.add_argument("--csv-dir")
     ap.add_argument("--now")
+    ap.add_argument("--replay", help="write the state of every session to this file and stop")
     a = ap.parse_args(argv)
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(UTC)
+    if a.replay:
+        with open(a.replay, "w", encoding="utf-8") as fh:
+            fh.write(replay(load(a.csv_dir)))
+        return 0
     old = None
     if os.path.exists(a.out):
         with open(a.out, encoding="utf-8") as fh:

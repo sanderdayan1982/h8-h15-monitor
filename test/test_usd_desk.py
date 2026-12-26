@@ -22,6 +22,9 @@ def world():
         r["WLCFLPCL"][d] = r["WLCFLL"][d] = 5_000 + 10 * k
         r["WORAL"][d], r["SWPT"][d] = 1, 100 + k
         r["WALCL"][d] = r["TREAST"][d] + r["WSHOMCB"][d] + r["WLCFLL"][d] + 1 + r["SWPT"][d] + 300_000
+        r["WSHOFADSL"][d], r["WUPSHO"][d], r["WUDSHO"][d] = 2_000, 200_000, -20_000
+        r["WSHOSHO"][d] = r["TREAST"][d] + r["WSHOMCB"][d] + 2_000
+        r["WSRLL"][d] = r["WSHOSHO"][d] + 180_000 + r["WORAL"][d] + r["WLCFLL"][d]
         r["WLFN"][d], r["WLRRAOL"][d], r["WLRRAFOIAL"][d] = 2_300_000 + 300 * i, 9_000 + 100 * k, 330_000
         r["WLRRAL"][d] = r["WLRRAOL"][d] + r["WLRRAFOIAL"][d]
         r["WDTGAL"][d], r["WLODL"][d] = 800_000 + 20_000 * (k - 3), 200_000
@@ -30,6 +33,7 @@ def world():
         r["WLTLECL"][d] = r["WALCL"][d] - 45_000
         r["WLDLCL"][d] = r["WLTLECL"][d] - r["WLFN"][d] - r["WLRRAL"][d] - other
         r["WRBWFRBL"][d] = r["WLDLCL"][d] - r["WDTGAL"][d] - r["WLODL"][d] - 10_000
+        r["WLODLL"][d], r["WDFOL"][d] = r["WRBWFRBL"][d], 10_000
         r["WRESBAL"][d], r["WTREGEN"][d] = r["WRBWFRBL"][d] + 50_000, r["WDTGAL"][d] - 70_000
         r["WMTSECL1"][d] = 2_600_000 - 200 * i
         r["TLAACBW027SBOG"][d], r["DPSACBW027SBOG"][d] = 26_000_000, 20_000_000
@@ -166,6 +170,78 @@ class Stress(unittest.TestCase):
                 if d > "2026-10-01":
                     r[s][d] *= 50
         self.assertEqual(a, U.stress_at(U.gauge_series(r), r["WRBWFRBL"], "2026-10-01"))
+
+
+def without(r, ids, first, last="9999"):
+    for s in ids:
+        for d in [x for x in r[s] if first <= x <= last]:
+            del r[s][d]
+    return r
+
+
+class AuditAstra(unittest.TestCase):
+    """One test for each fault reproduced in the independent audit of 26 December 2026."""
+
+    def test_b1_old_policy_rates_give_no_reading(self):
+        r = without(copy.deepcopy(W), ("IORB", "DFEDTARU"), "2026-12-01")
+        s = build(r)["stress"]
+        self.assertEqual(s["state"], "INCOMPLETE")
+        self.assertEqual({g["why"] for g in s["gauges"] if g["family"] == "price"}, {"late data"})
+
+    def test_b1_one_old_reference_only_removes_its_gauge(self):
+        s = build(without(copy.deepcopy(W), ("DFEDTARU",), "2026-12-01"))["stress"]
+        self.assertEqual((s["state"], s["as_of"]), ("NORMAL", "2026-12-23"))
+        self.assertEqual([g["key"] for g in s["gauges"] if g["state"] == "NO DATA"], ["tail"])
+
+    def test_b2_two_of_three_needs_consecutive_sessions(self):
+        r = copy.deepcopy(W)
+        r["SOFR"]["2026-12-17"] = r["SOFR"]["2026-12-23"] = 4.85
+        without(r, ("SOFR",), "2026-12-18", "2026-12-22")
+        g = build(r)["stress"]["gauges"][0]
+        self.assertEqual((g["key"], g["state"]), ("sofr_iorb", "NO DATA"))
+        self.assertIn("2026-12-18", g["why"])
+
+    def test_b2_two_high_consecutive_sessions_still_count(self):
+        r = copy.deepcopy(W)
+        r["SOFR"]["2026-12-22"] = r["SOFR"]["2026-12-23"] = 4.85
+        self.assertEqual(build(r)["stress"]["gauges"][0]["state"], "EXTREME")
+
+    def test_b2_market_holidays_are_not_gaps(self):
+        have = {"2026-04-01", "2026-04-02", "2026-04-06"}   # Good Friday, 3 April 2026
+        self.assertIsNone(U.gap(date(2026, 4, 1), date(2026, 4, 6), have))
+        self.assertEqual(U.gap(date(2026, 4, 1), date(2026, 4, 7), have), date(2026, 4, 7))
+
+    def test_b4_an_altered_line_is_caught(self):
+        for s in ("WRBWFRBL", "WDTGAL", "WLODL", "WLRRAOL", "TREAST", "WSHOMCB", "WLCFLL", "WORAL", "WALCL", "WLDLCL"):
+            r = copy.deepcopy(W)
+            r[s]["2026-12-16"] -= 100_000
+            with self.assertRaises(U.DeskError, msg=s):
+                build(r)
+
+    def test_b5_names(self):
+        self.assertEqual(U.S["WLRRAOL"][0], "Reverse repos, others")
+        self.assertEqual(U.S["RRPONTTLD"][0], "ON RRP facility")
+
+    def test_b6_operations_come_out_the_same_day(self):
+        due = lambda f, d: U.freshness(f, d, NOW, [])[1].astimezone(U.NY).date()
+        self.assertEqual(due("O", date(2026, 12, 24)), date(2026, 12, 28))
+        self.assertEqual(due("D", date(2026, 12, 23)), date(2026, 12, 28))
+
+    def test_ties_a_value_that_never_moves_is_not_extreme(self):
+        self.assertEqual(U.gauge_state("D", [0.0] * 800, (">=", 0))[1:], (50.0, "NORMAL"))
+
+    def test_gdp_is_not_used_before_it_is_published(self):
+        a = build()["adequacy"]["gdp"]
+        r = copy.deepcopy(W)
+        r["GDP"]["2026-10-01"] = 40_000_000
+        b = build(r)["adequacy"]["gdp"]
+        self.assertEqual((a["value"], a["denominator_as_of"]), (b["value"], b["denominator_as_of"]))
+
+    def test_later_facility_use_is_shown_but_not_judged(self):
+        r = copy.deepcopy(W)
+        r["RPONTTLD"]["2026-12-24"] = 20_000
+        s = build(r)["stress"]
+        self.assertEqual((s["as_of"], s["later"][0]["value"]), ("2026-12-23", 20_000))
 
 
 class Dates(unittest.TestCase):

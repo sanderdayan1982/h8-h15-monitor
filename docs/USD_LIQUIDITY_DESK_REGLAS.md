@@ -1,6 +1,6 @@
-# USD Liquidity Desk (H.4.1) · Reglas v3.0
+# USD Liquidity Desk (H.4.1) · Reglas v3.1
 
-Escritas el 26-dic-2026, antes de pasar el histórico por ellas. Página de contexto: **VOTE 0**.
+Página de contexto: **VOTE 0**. Las reglas v3.0 se escribieron el 26-dic-2026 antes de pasar el histórico por ellas. La v3.1, del mismo día, corrige los fallos de una auditoría externa. Los cambios y su efecto están en el punto 12.
 
 ## 1. Qué responde
 1. ¿Suben o bajan las reservas bancarias?
@@ -16,16 +16,28 @@ Nunca da dirección del dólar. Una inyección no es «dólar débil» ni un dre
 - Tipos y facilidades diarias: su propia fecha. No se inventan días para series semanales.
 
 ## 3. Atribución de reservas
-Reservas = activos de la Fed − billetes − TGA − ON RRP − repo inverso oficial extranjero − otros depósitos − otros pasivos y capital.
+Reservas = activos de la Fed − billetes − TGA − repos inversos con otros − repo inverso oficial extranjero − otros depósitos − otros pasivos y capital.
 - Los activos se abren en Treasuries, MBS, préstamos, repos, swaps y resto, sin contar nada dos veces.
-- Control independiente: activos = pasivos + capital, tolerancia de 5 millones. Si no cuadra, no se publica.
+- La serie semanal WLRRAOL se llama «Reverse repos, others». La facilidad ON RRP es la serie diaria RRPONTTLD, aparte.
+- La suma de las barras cierra por construcción, así que no prueba nada por sí sola. Por eso cada línea se contrasta con otra línea publicada por la Fed:
+
+| Control | Contra qué | Tolerancia |
+|---|---|---|
+| Balance | activos = pasivos + capital | 5 millones |
+| Valores | Treasuries + MBS + agencias = valores en cartera | 5 |
+| Préstamos y repo | valores + primas + descuentos + repo + préstamos = su total | 5 |
+| Repos inversos | otros + oficial extranjero = su total | 5 |
+| Reservas | tabla 1 = tabla 5 | 150 |
+| Depósitos | reservas + TGA + oficial extranjero + otros = depósitos totales | 5 |
+
+Si uno falla en cualquier semana desde 2015, no se publica. Las tablas 1 y 5 de la propia Fed difieren en 79 millones el 24-feb-2021 y en 92 el 1-may-2024: de ahí los 150. El control de depósitos es exacto desde el 4-sep-2019; antes había depósitos a plazo sin serie viva y solo se vigila que nada falte.
 - El nivel de la TGA no es drenaje. Solo su variación mueve reservas, con lo demás constante.
 
 ## 4. Liquidez neta
-Activos − TGA − ON RRP, todo a cierre del miércoles. Es una aproximación de mercado, secundaria. Se enseña junto a las reservas y se explica la diferencia: billetes, repo extranjero, otros depósitos y resto.
+Activos − TGA − repos inversos con otros, todo a cierre del miércoles. Es una aproximación de mercado, secundaria. Se enseña junto a las reservas y se explica la diferencia: billetes, repo extranjero, otros depósitos y resto.
 
 ## 5. Suficiencia de reservas
-Reservas sobre activos bancarios, sobre depósitos y sobre PIB. Se compara con su historia desde 2015 y con el miércoles 18-sep-2019. Los umbrales fijos de 3.0 y 2.5 billones dejan de clasificar.
+Reservas sobre activos bancarios, sobre depósitos y sobre PIB. Se compara con su historia desde 2015 y con el miércoles 18-sep-2019. Los umbrales fijos de 3.0 y 2.5 billones dejan de clasificar. Un trimestre del PIB solo se usa desde el mes siguiente a su primera publicación. Los datos son revisados, no los que se conocían ese día.
 
 ## 6. Tensión de financiación
 | Familia | Medidor | Ancla económica |
@@ -38,7 +50,10 @@ Reservas sobre activos bancarios, sobre depósitos y sobre PIB. Se compara con s
 | Facilidad | Swaps de dólar | al menos 0.1 % de las reservas |
 
 - **Valor confirmado:** en series diarias, el segundo más alto de las tres últimas sesiones (dos de tres). En semanales, el último miércoles.
-- **UNUSUAL:** cumple el ancla y está en el percentil 95 o más de sus 3 años anteriores. **EXTREME:** percentil 99 o más. La ventana no incluye las sesiones que se juzgan.
+- **UNUSUAL:** cumple el ancla y está en el percentil 95 o más de sus 3 años anteriores. **EXTREME:** percentil 99 o más. La ventana no incluye las sesiones que se juzgan. En el percentil, los empates cuentan la mitad: un valor que nunca se mueve queda en 50, no en 100.
+- **Sesiones seguidas:** las tres sesiones y los días hasta la fecha de lectura tienen que estar completos. Si falta una, el medidor queda en NO DATA. Los festivos y los cierres del mercado de repos no son huecos.
+- **Vigencia:** cada medidor hereda la peor fecha de sus series, incluidas IORB y el techo del rango. Con una serie LATE, el medidor no participa.
+- **Fecha común:** el último día que alcanzan todos los medidores de precio vigentes. Lo que llega después se enseña aparte, sin juzgar.
 - Mínimo de historia: 250 sesiones o 52 semanas. Si no, NO DATA.
 
 | Estado | Condición |
@@ -59,13 +74,17 @@ Nivel, Δ1, Δ4, Δ13 y Δ52 semanas, aceleración (Δ4 menos la Δ4 anterior), 
 Nivel, Δ4, Δ13, Δ52, Z y racha. Una caída puede ser un cambio de custodio. No prueba ventas ni desdolarización.
 
 ## 9. Vigencia
-Cada serie lleva su fecha y su estado. FRESH: es la última que debería existir. DUE: ha salido o sale ya y aún no está. LATE: más de un día hábil de retraso. El calendario se lee de FRED; si falla, se usa la regla del jueves y se marca EST.
+Cada serie lleva su fecha y su estado. FRESH: es la última que debería existir. DUE: ha salido o sale ya y aún no está. LATE: más de un día hábil de retraso. El calendario se lee de FRED; si falla, se usa la regla del jueves y se marca EST. Las operaciones de la Fed (Standing Repo y ON RRP) salen el mismo día; SOFR y EFFR, el día hábil siguiente.
+
+La página repite el cálculo cada minuto con el reloj. Una serie que caduca deja de contar en ese momento, y con ella cambian el estado, los textos y los escenarios. Cada diez minutos busca un archivo más nuevo.
 
 ## 10. Lente MMT
-Las reservas no son activos financieros netos. Si la Fed compra bonos, cambia un activo por otro y el sector privado no gana riqueza neta. El gasto del Tesoro sí crea activos financieros netos; eso se mide en DTS Tracker.
+Las reservas son un activo de los bancos y un pasivo de la Fed. Frente al Estado, forman parte de los activos financieros del sector no gubernamental. Lo que importa es **qué operación las mueve**: comprar un bono cambia un activo por otro y no añade activos netos; gastar más de lo que se recauda sí los añade. Esta página ve el movimiento de la TGA, no si fue gasto, impuestos o deuda. Eso lo dice DTS Tracker.
+
+**Escenarios.** Cada uno tiene una condición que lo define. Sin ella queda NOT ACTIVE, aunque se cumplan las otras. Con todas, OBSERVED HERE; con parte, PARTIAL MATCH. La página no recibe el estado de la suite, así que siempre pide confirmación fuera.
 
 ## 11. Repaso histórico del medidor de tensión (26-dic-2026)
-Hecho con las reglas ya escritas y sin cambiarlas después. Datos revisados, desde el 15-abr-2019. Es descriptivo: no mide qué hizo el dólar luego.
+Datos revisados, desde el 15-abr-2019. Es descriptivo: no mide qué hizo el dólar luego.
 
 | Episodio | Lo que dice |
 |---|---|
@@ -75,6 +94,11 @@ Hecho con las reglas ya escritas y sin cambiarlas después. Datos revisados, des
 | Octubre a diciembre de 2025 | FUNDING STRESS y SEVERE STRESS repetidos |
 | 30-nov a 2-dic-2026 | FUNDING STRESS a fin de mes |
 
-De 1 921 sesiones: 1 596 NORMAL, 209 WATCH, 82 TIGHTENING, 18 FUNDING STRESS y 16 SEVERE STRESS.
+De 1 921 sesiones: 1 606 NORMAL, 203 WATCH, 80 TIGHTENING, 17 FUNDING STRESS y 15 SEVERE STRESS. El estado de cada día está en `USD_LIQUIDITY_DESK_REPLAY_v3.1.csv`. Se repite con `python engine/usd_desk.py --replay salida.csv`, que baja la historia completa: la página solo lleva una parte, y con ella los percentiles antiguos salen distintos.
 
 **Límites.** Mide financiación en dólares, no salud de los bancos: por eso Silicon Valley Bank queda en WATCH. SEVERE significa «raro frente a sus 3 años», no crisis global; la crisis la declara RISK-G8. Después de un episodio largo, el listón de «raro» sube. Las series semanales se fechan el miércoles, aunque se publican al día siguiente.
+
+## 12. Cambios de la v3.0 a la v3.1
+- **Regla retocada después de ver el histórico:** el tratamiento de los empates. Se cambió porque un valor constante salía EXTREME, no para mejorar un episodio. Cambia 15 de 1 921 días, todos hacia un estado más bajo, y 3 de los últimos 260 (18-dic-2025, 3 y 4-mar-2026, de WATCH a NORMAL). Los umbrales no se han tocado.
+- **Sin efecto en el histórico:** la exigencia de sesiones seguidas y la vigencia de IORB y del techo del rango. Actúan cuando faltan datos.
+- Seis controles contra líneas independientes, nombre de WLRRAOL, calendario de las operaciones, escenarios con condición que los define y PIB por fecha de publicación.
