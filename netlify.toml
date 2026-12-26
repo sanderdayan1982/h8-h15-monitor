@@ -4,7 +4,9 @@
 [build]
   publish = "."
   command = ""
-  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- '*.html' '*.js' 'netlify/**' netlify.toml"
+  # Se salta solo si tampoco cambió nada respecto al commit anterior: tras una vista previa, CACHED_COMMIT_REF
+  # ya tiene el contenido nuevo y la publicación en producción se cancelaba.
+  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- '*.html' '*.js' 'netlify/**' netlify.toml && git diff --quiet $COMMIT_REF^1 $COMMIT_REF -- '*.html' '*.js' 'netlify/**' netlify.toml"
 
 # Routes /fred-proxy/* through a serverless function that resolves CORS
 # AND injects the api_key server-side (from env var FRED_API_KEY).
