@@ -332,6 +332,75 @@ class SecondAudit(unittest.TestCase):
         self.assertEqual(U.gap(date(2026, 4, 2), date(2026, 4, 6), have, repo=False), date(2026, 4, 3))
 
 
+class ThirdAudit(unittest.TestCase):
+    """One test for each point reproduced in the audit of v3.2."""
+
+    def test_1_an_operation_already_shown_cannot_disappear(self):
+        r = copy.deepcopy(W)
+        r["RPONTTLD"]["2026-12-23"] = r["RPONTTLD"]["2026-12-24"] = 20_000
+        old = build(r)
+        self.assertEqual(old["stress"]["later"][0]["date"], "2026-12-24")
+        for s in ("SOFR", "SOFR99", "SOFR1", "SOFRVOL", "EFFR"):
+            r[s]["2026-12-24"] = r[s]["2026-12-23"]
+        r["RPONTTLD"]["2026-12-28"] = r["RRPONTTLD"]["2026-12-28"] = r["RRPONTTLD"]["2026-12-24"] = 0
+        now = datetime(2026, 12, 28, 21, tzinfo=timezone.utc)
+        self.assertEqual(build(r, now=now, old=old)["stress"]["state"], "WATCH")
+        with self.assertRaisesRegex(U.DeskError, "RPONTTLD 2026-12-24"):
+            build(without(r, ("RPONTTLD",), "2026-12-24", "2026-12-24"), now=now, old=old)
+
+    def test_1_no_series_can_lose_any_date(self):
+        old = build()
+        for s, (_, freq, _, _, _) in U.S.items():
+            ds = [d for d in sorted(W[s]) if d <= "2026-12-23"]
+            for d in (ds[-1], ds[-3]):
+                with self.assertRaises(U.DeskError, msg=(s, d)):
+                    build(without(copy.deepcopy(W), (s,), d, d), old=old)
+
+    def test_1_a_hole_that_was_already_there_is_not_a_loss(self):
+        r = without(copy.deepcopy(W), ("SOFR99",), "2026-10-05", "2026-10-05")
+        old = build(r)
+        self.assertIn("2026-10-05", next(x for x in old["status"] if x["id"] == "SOFR99")["holes"])
+        build(r, old=old)
+        build(old=old)                                   # and it may be filled later
+
+    def test_2_replay_uses_the_same_checks(self):
+        r = copy.deepcopy(W)
+        r["SOFR"]["2026-12-20"] = 4.1
+        with self.assertRaisesRegex(U.DeskError, "impossible date"):
+            U.replay(r, now=NOW)
+
+    def test_3_a_rate_is_not_accepted_before_its_hour(self):
+        r = copy.deepcopy(W)
+        for s in ("IORB", "DFEDTARU"):
+            without(r, (s,), "2026-12-28")
+        with self.assertRaisesRegex(U.DeskError, "SOFR has an impossible date: 2026-12-23"):
+            build(r, now=datetime(2026, 12, 24, 5, 1, tzinfo=timezone.utc))
+        build(r, now=datetime(2026, 12, 24, 14, 0, tzinfo=timezone.utc))
+
+    def test_5_every_accepted_loss_is_recorded(self):
+        old = build()
+        r = without(copy.deepcopy(W), ("SOFR",), "2026-12-23")
+        without(r, ("SOFR",), "2026-10-05", "2026-10-05")
+        doc = U.build(r, NOW, old, lambda u: CAL, accept="why")
+        self.assertEqual([(x["series"], x["date"], x["reason"], x["seen"]) for x in doc["accepted_losses"]],
+                         [("SOFR", "2026-10-05", "why", "2026-12-26"), ("SOFR", "2026-12-23", "why", "2026-12-26")])
+        self.assertEqual(doc["accepted_losses"][1]["old"], W["SOFR"]["2026-12-23"])
+        self.assertEqual(build(r, old=doc)["accepted_losses"], doc["accepted_losses"])
+
+    def test_6_only_an_announced_rate_may_be_withdrawn(self):
+        old = build()
+        build(without(copy.deepcopy(W), ("IORB",), "2026-12-28"), old=old)
+        with self.assertRaisesRegex(U.DeskError, "IORB 2026-12-20"):
+            build(without(copy.deepcopy(W), ("IORB",), "2026-12-20", "2026-12-20"), old=old)
+
+    def test_a_revised_daily_rate_is_logged(self):
+        old = build()
+        r = copy.deepcopy(W)
+        r["SOFR"]["2026-12-22"] += 0.10
+        x = build(r, old=old)["revision_log"][0]
+        self.assertEqual((x["n"], x["items"][0]["date"], x["items"][0]["unit"]), (1, "2026-12-22", "bp"))
+
+
 class Dates(unittest.TestCase):
     def test_holiday_week(self):
         nr = build()["next_release"]

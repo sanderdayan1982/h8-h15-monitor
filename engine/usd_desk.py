@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""USD Liquidity Desk (H.4.1) engine v3.2.
+"""USD Liquidity Desk (H.4.1) engine v3.3.
 
 Rules: docs/USD_LIQUIDITY_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
 
@@ -23,9 +23,10 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-VERSION = "3.2"
+VERSION = "3.3"
 SCHEMA = "usd-liquidity-desk-v1"
 CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=%s&cosd=%s"
 CAL_URL = "https://fred.stlouisfed.org/releases/calendar?rid=20&vs=%s&ve=%s&view=week"
@@ -154,6 +155,7 @@ def nth(y, m, wd, n):
     return d + timedelta((wd - d.weekday()) % 7 + 7 * (n - 1))
 
 
+@lru_cache(None)
 def holidays(y):
     last_may = date(y, 5, 31)
     raw = [date(y, 1, 1), date(y, 7, 4), date(y, 11, 11), date(y, 12, 25)]
@@ -491,15 +493,36 @@ def revisions(old, cols, dates):
     return out
 
 
-def check_dates(r, today):
+DAILY = {"sofr_iorb": "SOFR − IORB", "tail": "SOFR 99th pct − top of Fed range", "effr_iorb": "EFFR − IORB",
+         "srf": "Fed overnight repo operations", "rrp": "ON RRP facility"}
+
+
+def revisions_daily(old, cols, dates, repo):
+    """The same for the daily gauges, and for operations shown before they were judged."""
+    if not old:
+        return []
+    new = {k: dict(zip(dates, cols[k])) for k in DAILY}
+    was = [(k, d, v) for k in DAILY for d, v in zip(old["daily"]["dates"], old["daily"]["cols"][k])]
+    was += [("srf", x["date"], x["value"]) for x in old["stress"]["later"]]
+    now = lambda k, d: repo.get(d) if k == "srf" else new[k].get(d)
+    return [{"series": DAILY[k], "date": d, "old": v, "new": now(k, d), "unit": "usd" if k in ("srf", "rrp") else "bp"}
+            for k, d, v in was if v is not None and now(k, d) is not None and abs(now(k, d) - v) > (0.51 if k in ("srf", "rrp") else 0.05)]
+
+
+def check_dates(r, now):
     """An observation must fall on a possible day and must already have been published."""
+    today = now.astimezone(NY).date()
     for s, (_, freq, _, _, _) in S.items():
         for iso in r[s]:
             d = date.fromisoformat(iso)
-            if freq in "DO":
-                ok = is_bd(d) and (add_bd(d, 1) if freq == "D" else d) <= today
-            elif freq in ("W", "H8"):
-                ok = d.weekday() == 2 and d + timedelta(1 if freq == "W" else 8) <= today
+            if freq == "D":                          # rates: next business morning, never before 6:00 New York
+                ok = is_bd(d) and now >= at_ny(add_bd(d, 1), 6, 0)
+            elif freq == "O":                        # operations: the same day, never before 8:00
+                ok = is_bd(d) and now >= at_ny(d, 8, 0)
+            elif freq == "W":                        # H.4.1: the next day at 16:30 at the earliest
+                ok = d.weekday() == 2 and now >= at_ny(d + timedelta(1), 16, 0)
+            elif freq == "H8":
+                ok = d.weekday() == 2 and d + timedelta(8) <= today
             elif freq == "Q":
                 ok = d.day == 1 and d.month % 3 == 1 and (d + timedelta(93)).replace(day=1) <= today
             else:                                    # announced rates are dated a few days ahead
@@ -508,24 +531,41 @@ def check_dates(r, today):
                 raise DeskError("%s has an impossible date: %s" % (s, iso))
 
 
-def check_lost(old, dates, cols, last, stress_day):
-    """Losing data is not an improvement: nothing already published may disappear or go back in time."""
+def expected(freq, first, last):
+    """Every day on which a series of this frequency has a value."""
+    d, end = date.fromisoformat(first), date.fromisoformat(last)
+    while d <= end:
+        if freq not in "DO" or is_bd(d):
+            yield d.isoformat()
+        d = (d + timedelta(95)).replace(day=1) if freq == "Q" else d + timedelta(7 if freq in ("W", "H8") else 1)
+
+
+def received(freq, values):
+    """Compact record of every date received: first, last and the days without a value in between."""
+    first, last = min(values), max(values)
+    return {"first": first, "last": last, "holes": [d for d in expected(freq, first, last) if d not in values]}
+
+
+def lost(old, r):
+    """Every value the published file had received and the source no longer gives."""
+    out = []
     if not old:
-        return
-    if old["stress"]["as_of"] > stress_day:
-        raise DeskError("the funding date goes back from %s to %s" % (old["stress"]["as_of"], stress_day))
+        return out
+    seen = datetime.strptime(old["generated_at"], ISO).replace(tzinfo=UTC).astimezone(NY).date().isoformat()
+    wk = old["weekly"]
     for x in old["status"]:
-        if x["id"] in last and x["freq"] != "P" and x["last"] > last[x["id"]]:
-            raise DeskError("%s goes back from %s to %s" % (x["id"], x["last"], last[x["id"]]))
-    pos = {d: i for i, d in enumerate(dates)}
-    for k, col in old["daily"]["cols"].items():
-        for d, v in zip(old["daily"]["dates"], col):
-            if v is not None and k in cols and (d not in pos or cols[k][pos[d]] is None):
-                raise DeskError("a published value has disappeared: %s, %s" % (k, d))
+        s, holes = x["id"], set(x["holes"])
+        for d in expected(x["freq"], x["first"], x["last"]) if s in r else ():
+            # an announced policy rate may still change before its day comes
+            if d in holes or d in r[s] or (x["freq"] == "P" and d > seen):
+                continue
+            was = x["value"] if d == x["last"] else wk["cols"][s][wk["dates"].index(d)] if s in wk["cols"] and d in wk["dates"] else None
+            out.append({"series": s, "date": d, "old": was})
+    return out
 
 
 def build(r, now, old=None, cal_fetcher=None, accept=None):
-    check_dates(r, now.astimezone(NY).date())
+    check_dates(r, now)
     wed = wednesdays(r)
     checks, bad = check_balance(r, wed)
     if bad:
@@ -533,6 +573,10 @@ def build(r, now, old=None, cal_fetcher=None, accept=None):
     as_of = wed[-1]
     if old and old.get("as_of", "") > as_of:
         raise DeskError("source is older (%s) than the published file (%s)" % (as_of, old["as_of"]))
+    gone = lost(old, r)
+    if gone and not accept:
+        raise DeskError("published values have disappeared (%d): %s" % (
+            len(gone), ", ".join("%s %s" % (x["series"], x["date"]) for x in gone[:6])))
     today = now.astimezone(NY).date()
     rel = releases(date.fromisoformat(as_of), today, cal_fetcher)
 
@@ -584,7 +628,7 @@ def build(r, now, old=None, cal_fetcher=None, accept=None):
         last = date.fromisoformat(max(r[s]))
         st, due, late = freshness(freq, last, now, rel)
         st_of[s] = st
-        status.append({"id": s, "name": name, "freq": freq, "basis": basis, "source": src, "last": last.isoformat(),
+        status.append({"id": s, "name": name, "freq": freq, "basis": basis, "source": src, **received(freq, r[s]),
                        "value": r[s][last.isoformat()], "unit": "pct" if mult is None else "usd",
                        "due": due.strftime(ISO), "late": late.strftime(ISO),
                        "est": freq == "Q" or (freq == "W" and not next(o for w, _, o in rel if w > last))})
@@ -607,13 +651,9 @@ def build(r, now, old=None, cal_fetcher=None, accept=None):
     daily["disp"] = look(spread(r["SOFR99"], r["SOFR1"]))
     daily["vol"] = look(r["SOFRVOL"])
 
-    accepted = list((old or {}).get("accepted_losses", []))
-    try:
-        check_lost(old, dd, daily, {x["id"]: x["last"] for x in status}, last_day)
-    except DeskError as e:
-        if not accept:
-            raise
-        accepted.insert(0, {"seen": today.isoformat(), "what": str(e), "reason": accept})
+    if old and old["stress"]["as_of"] > last_day and not gone:   # a gauge that was late comes back half way
+        raise DeskError("the funding date goes back from %s to %s" % (old["stress"]["as_of"], last_day))
+    accepted = [{**x, "seen": today.isoformat(), "reason": accept} for x in gone] + (old or {}).get("accepted_losses", [])
 
     mom_ids = ["WRBWFRBL", "WRESBAL", "NETLIQ", "WALCL", "TREAST", "WSHOMCB", "WLCFLPCL", "SWPT", "WDTGAL", "WTREGEN",
                "WLRRAOL", "WLRRAFOIAL", "WLFN", "WLODL", "WMTSECL1"]
@@ -622,7 +662,7 @@ def build(r, now, old=None, cal_fetcher=None, accept=None):
     mom = [{"id": s, "name": names[s], "basis": "Weekly average" if s in ("WRESBAL", "WTREGEN") else "Wednesday level",
             **momentum(wed, col[s])} for s in mom_ids]
 
-    rev = revisions(old, col, wed)
+    rev = revisions(old, col, wed) + revisions_daily(old, daily, dd, r["RPONTTLD"])
     prev_log = (old or {}).get("revision_log", [])
     if rev:
         prev_log = ([{"seen": now.astimezone(UTC).strftime("%Y-%m-%d"), "n": len(rev), "items": rev[:20]}] + prev_log)[:30]
@@ -642,8 +682,12 @@ def build(r, now, old=None, cal_fetcher=None, accept=None):
     }
 
 
-def replay(r, since="2019-04-15"):
+def replay(r, since="2019-04-15", now=None):
     """State of every session since the facility gauges can be read. Descriptive, with revised data."""
+    check_dates(r, now or datetime.now(UTC))
+    _, bad = check_balance(r, wednesdays(r))
+    if bad:
+        raise DeskError("two published lines disagree: %s" % (bad[:3],))
     gs = gauge_series(r)
     out = ["date,state," + ",".join(g[0] for g in GAUGES)]
     for d in sorted(x for x in r["SOFR"] if x >= since and x <= cut_day(gs)):
@@ -666,8 +710,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     now = datetime.fromisoformat(a.now) if a.now else datetime.now(UTC)
     if a.replay:
+        try:
+            txt = replay(load(a.csv_dir), now=now)
+        except (DeskError, ValueError, OSError, KeyError) as e:
+            print("NOT WRITTEN: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+            return 1
         with open(a.replay, "w", encoding="utf-8") as fh:
-            fh.write(replay(load(a.csv_dir)))
+            fh.write(txt)
         return 0
     old = None
     if os.path.exists(a.out):
