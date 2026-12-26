@@ -204,6 +204,80 @@ class PublishedNotices(unittest.TestCase):
         self.assertEqual(d["notices"]["review"], [{"date": "2026-11-04", "lost": 1}])
 
 
+class Signs(unittest.TestCase):
+    """Astra R11-01: the way of printing an amount must not change what it means."""
+    AMOUNT = "-$5.4 billion"
+
+    def setUp(self):
+        self.old = build()
+
+    def again(self, text):
+        self.assertEqual(NOTE.count(self.AMOUNT), 1)
+        return build(notes=NOTE.replace(self.AMOUNT, text), old=self.old)
+
+    def test_every_way_of_writing_the_same_fall(self):
+        for t in ("\u2212$5.4 billion", "\u2013$5.4 billion", "\u2014$5.4 billion", "\u2011$5.4 billion", "\u2010$5.4 billion", "\uff0d$5.4 billion", "&minus;$5.4 billion",
+                  "&ndash;$5.4 billion", "- $5.4 billion", "\u2212\u00a0$5.4 billion", "$-5.4 billion", "$\u22125.4 billion", "minus $5.4 billion", "-$\u200b5.4 billion",
+                  "-$5400 million", "-$5,400 million", "-$5.40 billion"):
+            d = self.again(t)
+            self.assertEqual((d["notices"]["items"][0]["items"], d["notices"]["review"], d["notices"]["log"]), ({"CO": -7200.0, "CA": 7300.0}, [], []), t)
+            self.assertEqual((d["who"], d["momentum"]), (self.old["who"], self.old["momentum"]), t)
+            self.assertEqual(B.parse_notes(NOTE.replace(self.AMOUNT, t))[0]["items"], {"CO": -7200.0, "CA": 7300.0}, t)   # also the first time it is seen
+
+    def test_doubtful_sign_waits(self):
+        for t in ("$5.4 billion", "($5.4 billion)", "~$5.4 billion", "--$5.4 billion", "+$5.4 billion", "-$5.4 trillion", "-$54 billion", "-\u20ac5.4 billion"):
+            d = self.again(t)
+            self.assertEqual((d["notices"]["items"][0]["items"], d["notices"]["review"]), ({"CO": -7200.0, "CA": 7300.0}, [{"date": "2026-11-18", "lost": 1}]), t)
+            self.assertEqual(d["who"], self.old["who"], t)
+
+    def test_doubtful_new_notice_is_not_discounted(self):
+        for t in ("$5.4 billion", "~$5.4 billion", "($5.4 billion)"):
+            self.assertIsNone(B.parse_notes(NOTE.replace(self.AMOUNT, t))[0]["items"], t)
+
+    def test_notice_must_square_with_its_own_residual(self):
+        self.assertIsNone(B.parse_notes(NOTE.replace("increased $0.6", "increased $3.6"))[0]["items"])
+        self.assertIsNone(B.parse_notes(NOTE.replace("cash assets, $7.3", "cash assets, -$7.3"))[0]["items"])
+
+    def test_same_amounts_read_with_another_sign_are_not_a_correction(self):
+        a, b = {"date": "2026-11-18", "who": "US", "id": "1", "written": "5 1", "items": {"CO": -5.0}}, {"date": "2026-11-18", "who": "US", "id": "2", "written": "5 1", "items": {"CO": -4.0}}
+        self.assertEqual(len(B.merge_notices([a], [b])[1]), 1)
+        self.assertEqual(len(B.merge_notices([a], [{**b, "written": "4 1"}])[2]), 1)
+        self.assertEqual(len(B.merge_notices([a], [{**b, "written": "4 1", "items": {"CO": 4.0}}])[1]), 1)
+
+    def test_mark_sees_signs_and_decimals(self):
+        self.assertNotEqual(B.mark("loans, -$5.4 billion"), B.mark("loans, $5.4 billion"))
+        self.assertNotEqual(B.mark("loans, $5.4 billion"), B.mark("loans, $54 billion"))
+        self.assertEqual(B.mark("loans, -$5.4 billion."), B.mark("loans , \u2212$5.4  billion ."))
+
+    def test_notice_only_in_millions_is_seen(self):
+        n = B.parse_notes(page(acquired("20261104", "consumer loans", "5.0"), ("20261111", DCB + "acquired $900 million in assets. The major asset item affected was the following: "
+                                                                                "consumer loans, $900 million.")))
+        self.assertEqual(n[0]["items"], {"CO": 900.0})
+
+    def test_page_with_dates_in_another_format_is_not_used(self):
+        odd = NOTE + page(acquired("20261202", "consumer loans", "3.0")).replace("</h3></center>", "</h3>")
+        self.assertEqual(build(notes=odd, old=self.old)["notices"], self.old["notices"])
+
+
+class EarlierFile(unittest.TestCase):
+    """Astra R11-03: a file written by v1.0 or v1.1 is a valid earlier file."""
+
+    def test_file_without_the_new_fields(self):
+        two = NOTE + page(acquired("20261104", "consumer loans", "0.9"))
+        for drop in (("id", "written"), ("written",)):
+            old = build(notes=two)
+            old.pop("calendar")
+            for n in old["notices"]["items"]:
+                for k in drop:
+                    del n[k]
+            if "id" in drop:
+                del old["notices"]["review"], old["notices"]["log"]
+            d = build(notes=two, old=old)
+            self.assertEqual((d["notices"]["review"], d["notices"]["log"], d["momentum"]), ([], [], old["momentum"]))
+            self.assertIn("id", d["notices"]["items"][0])
+            self.assertEqual(len(build(notes=NOTE, old=old)["notices"]["review"]), 1)
+
+
 class Jumps(unittest.TestCase):
     def test_jump_leaves_the_change_and_not_the_level(self):
         r = copy.deepcopy(W)
@@ -345,6 +419,21 @@ class Calendar(unittest.TestCase):
             raise B.DeskError("no answer")
         rel = B.releases(date(2026, 12, 9), date(2026, 12, 26), dead)
         self.assertEqual(rel[0], (date(2026, 12, 16), date(2026, 12, 24), False))
+
+    def test_calendar_down_uses_the_last_one(self):
+        """Astra R11-02."""
+        def dead(u):
+            raise B.DeskError("no answer")
+        for f in (dead, lambda u: "<html>maintenance</html>"):
+            d = B.build(copy.deepcopy(W), NOTE, NOW, D, cal_fetcher=f)
+            self.assertEqual((d["next_release"], d["calendar"], d["status"]), (D["next_release"], D["calendar"], D["status"]))
+            early = {k: ({**x, "2026-12-16": x[WED[-1]]} if k != "GDP" else x) for k, x in W.items()}
+            with self.assertRaises(B.DeskError) as e:
+                B.build(early, NOTE, NOW, D, cal_fetcher=f)
+            self.assertIn("not released until 2026-12-28", str(e.exception))
+
+    def test_calendar_alone_does_not_rewrite_the_file(self):
+        self.assertEqual(B.substance({**D, "calendar": []}), B.substance(D))
 
     def test_freshness(self):
         day = date(2026, 12, 28)

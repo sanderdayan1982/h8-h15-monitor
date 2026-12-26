@@ -80,6 +80,25 @@ test("Astra B2: when loans fall in total, the sectors that grow are named", () =
   w.rows.forEach((r) => { r.change = -1; });
   assert.match(P.headline(f, R), /Loans fell in total, in every sector\./);
 });
+test("defining conditions say how far they are from the line", () => {
+  const f = copy(), w = f.who["13"]; w.rows.forEach((r) => { r.change = 10; }); w.total = 50; w.hf = 25.9; w.jump = 0;
+  const line = (g) => P.conditions(g, P.reading(g, T0)).map((s) => s.here[0][0]);
+  assert.match(line(f)[0], /now 51\.8%, 1\.8 points above half\)/);
+  w.hf = 24;
+  assert.match(line(f)[0], /48\.0%, 2\.0 points below half/);
+  w.jump = 5;
+  assert.match(line(f)[0], /EST/);
+  line(f).slice(1).forEach((t) => assert.match(t, /\(now /));
+});
+test("a notice that cannot be trusted is said at the top", () => {
+  assert.deepEqual(P.doubts(D), { unread: [], review: [] });           // the unread one of 2018 is outside the 52 weeks
+  const f = copy(); f.notices.items[0].items = null; f.notices.review = [{ date: f.notices.items[1].date, lost: 1 }];
+  assert.deepEqual(P.doubts(f), { unread: [f.notices.items[0].date], review: [f.notices.items[1].date] });
+});
+test("Astra R11-04: XCCY helps, it does not prove", () => {
+  assert.doesNotMatch(code, /tells them apart/);
+  assert.match(code, /does not prove the reason/);
+});
 test("a share of the total is given only when every sector moves the same way", () => {
   const w = copy().who["13"];
   w.rows.forEach((r) => { r.change = 10; }); w.total = 50;

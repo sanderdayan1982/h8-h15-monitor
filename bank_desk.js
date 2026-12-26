@@ -58,18 +58,20 @@ function outliers(D) {
 function conditions(D, R) {
   var w = D.who["13"], g = {}, u = {};
   D.funding.gauges.forEach(function (x) { g[x.key] = x.state; }); D.groups.forEach(function (x) { u[x.key] = x.cols; });
-  var pc = w.total > 0 && !fallers(w).length ? " (now " + (100 * w.hf / w.total).toFixed(0) + "%)" : "";
+  var now = function (t) { return " (now " + t + ")"; };
+  var pc = w.total > 0 && !fallers(w).length ? now((100 * w.hf / w.total).toFixed(1) + "%, " + Math.abs(100 * w.hf / w.total - 50).toFixed(1) + " points " + (w.hf >= w.total / 2 ? "above" : "below") + " half" + (w.jump ? " " + EST : "")) : "";
+  var des = D.funding.gauges.find(function (x) { return x.key === "DES"; }), nd = byId(D.momentum, "ND");
   var ci = w.rows.find(function (x) { return x.key === "CI"; }).change, cash = byId(D.momentum, "CA"), hot = function (k) { return g[k] === "UNUSUAL" || g[k] === "EXTREME"; };
   return [
     {name: "A · Credit reaches households and businesses", read: "Rising loans create deposits and spending power in the real economy. It supports activity. Whether that lifts rates or the dollar is for the suite to say.",
       here: [["Households and businesses take at least half of the rise in loans, 13 weeks" + pc, w.total > 0 && w.hf >= w.total / 2], ["Bank credit is NORMAL or FAST", R.credit === "NORMAL" || R.credit === "FAST"], ["Business loans rose", ci > 0]],
       suite: "POL and IYDT-2Y"},
     {name: "B · Net loan contraction", read: "Repayments, sales and write-offs are larger than the new loans. The H.8 does not say which, or whether banks refuse or borrowers do not ask. Some sectors can still grow: see section 02.",
-      here: [["Loans fell over 13 weeks", w.total < 0], ["Business loans fell", ci < 0], ["Securities or cash rose", w.securities > 0 || cash.d13 > 0]], suite: "RISK-G8, CRD and Curve"},
+      here: [["Loans fell over 13 weeks" + (w.base ? now(sgn(100 * w.total / w.base, 2, "%") + (w.jump ? " " + EST : "")) : ""), w.total < 0], ["Business loans fell", ci < 0], ["Securities or cash rose", w.securities > 0 || cash.d13 > 0]], suite: "RISK-G8, CRD and Curve"},
     {name: "C · Small banks lose deposits", read: "The deposits can move to another bank or to the Treasury, or disappear when loans are repaid. The banks may borrow more, use their cash or sell assets. This page does not see which bank or why.",
-      here: [["The fall in small-bank deposits is unusual", hot("DES")], ["Large-bank deposits rose, 4 weeks", u.L.DE.d4 > 0], ["Small-bank borrowings rose, 4 weeks", u.S.BO.d4 > 0]], suite: "BANKS and RISK-G8"},
-    {name: "D · More funding from offices abroad", read: "It can be a need for cash, or just earning the interest the Fed pays on reserves. It is a net balance, not a measured flow of dollars. The price tells them apart, and the price is in XCCY.",
-      here: [["The state is DOLLARS IN", R.bridge === "DOLLARS IN"], ["Cash of foreign banks in the US rose, 4 weeks", u.F.CA.d4 > 0], ["Their loans to nonbank financials, or their securities, rose, 4 weeks", u.F.NF.d4 > 0 || u.F.SEC.d4 > 0]], suite: "XCCY"}
+      here: [["The fall in small-bank deposits is unusual" + (ok(des.value) ? now(sgn(-des.value, 2, "%") + "; it needs a fall of " + des.anchor.toFixed(1) + "% or more, and percentile 5 or less") : ""), hot("DES")], ["Large-bank deposits rose, 4 weeks", u.L.DE.d4 > 0], ["Small-bank borrowings rose, 4 weeks", u.S.BO.d4 > 0]], suite: "BANKS and RISK-G8"},
+    {name: "D · More funding from offices abroad", read: "It can be a need for cash, or just earning the interest the Fed pays on reserves. It is a net balance, not a measured flow of dollars. XCCY helps to judge whether it fits funding pressure. It does not prove the reason.",
+      here: [["The state is DOLLARS IN" + (ok(nd.pct4) ? now("percentile " + f(nd.pct4, 0) + "; it needs a rise at 80 or more") : ""), R.bridge === "DOLLARS IN"], ["Cash of foreign banks in the US rose, 4 weeks", u.F.CA.d4 > 0], ["Their loans to nonbank financials, or their securities, rose, 4 weeks", u.F.NF.d4 > 0 || u.F.SEC.d4 > 0]], suite: "XCCY"}
   ].map(function (s) {
     s.met = s.here.filter(function (x) { return x[1]; }).length;
     s.status = R.late || [R.credit, R.funding, R.bridge].indexOf("INCOMPLETE") >= 0 ? "INCOMPLETE" : !s.here[0][1] ? "NOT ACTIVE" : s.met === s.here.length ? "OBSERVED HERE" : "PARTIAL MATCH";
@@ -81,6 +83,11 @@ function risers(w) { return w.rows.filter(function (x) { return x.change > 0; })
 function fallers(w) { return w.rows.filter(function (x) { return x.change < 0; }).sort(function (a, b) { return a.change - b.change; }); }
 /* A part of the total only makes sense if every sector moves the same way. */
 function shares(w) { return w.total > 0 && !fallers(w).length; }
+/* Notices of the last 52 weeks that the numbers of today cannot fully trust. */
+function doubts(D) {
+  var from = D.weekly.dates[Math.max(0, D.weekly.dates.length - 53)], old = function (x) { return x.date > from; };
+  return {unread: D.notices.items.filter(function (x) { return x.items === null && old(x); }).map(function (x) { return x.date; }), review: D.notices.review.filter(old).map(function (x) { return x.date; })};
+}
 function flat(g) { return Math.abs(g) < 0.005; }
 /* One sentence with what is known, and nothing else. */
 function headline(D, R) {
@@ -91,7 +98,7 @@ function headline(D, R) {
     {NORMAL: "Bank funding is normal.", WATCH: "One bank funding gauge is unusual.", PRESSURE: "There is pressure in bank funding.", "FUNDING STRESS": "There is funding stress in one group of banks.", "SEVERE STRESS": "There is severe funding stress in one group of banks.", INCOMPLETE: "There is no funding reading."}[R.funding] +
     " This page gives no dollar direction.";
 }
-var API = {ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, day: day, reading: reading, persistence: persistence, outliers: outliers, conditions: conditions, risers: risers, fallers: fallers, shares: shares, headline: headline};
+var API = {ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, day: day, reading: reading, persistence: persistence, outliers: outliers, conditions: conditions, doubts: doubts, risers: risers, fallers: fallers, shares: shares, headline: headline};
 if (typeof module === "object" && module.exports) { module.exports = API; return; }
 
 /* ── chart ── */
@@ -159,6 +166,9 @@ function paint(D, R) {
     card("Where do loans grow?", w13.total < 0 ? chip("NET LOAN CONTRACTION") : up.length ? up[0].name : "No sector", (w13.total < 0 ? '<p>All loans <b class="num">' + dusd(w13.total) + "</b>" + e(w13.jump) + ".</p>" : "") + sect("Growing", w13.total < 0 || down.length ? up : up.slice(0, 3)) + sect("Falling", down) + "<p>Households and businesses together: <b class=\"num\">" + dusd(w13.hf) + "</b>" + e(w13.jump) + share(w13.hf) + ".</p><p>13 weeks. Then look at: <b>CRD</b>, <b>RISK-G8</b>.</p>") +
     card("Is bank funding under pressure?", chip(R.funding), "<p>" + (R.late ? "No reading." : hot.length ? hot.map(function (g) { return "<b>" + g.name + "</b> " + g.state.toLowerCase(); }).join(", ") + "." : "No gauge is unusual.") + '</p><p>Deposits in 4 weeks: large banks <b class="num">' + dusd(gr.L.cols.DE.d4) + '</b>, small banks <b class="num">' + dusd(gr.S.cols.DE.d4) + "</b>.</p><p>" + lasted(persistence(D, R, 2)) + "</p><p>Then look at: <b>BANKS</b>, <b>RISK-G8</b>.</p>") +
     card("More funding from offices abroad?", chip(R.bridge), '<p>Net debt to their own offices abroad: <b class="num">' + dusd(nd.d4) + "</b>" + e(nd.j4) + " in 4 weeks, <b class=\"num\">" + dusd(nd.d13) + "</b>" + e(nd.j13) + " in 13.</p><p>" + lasted(persistence(D, R, 3)) + "</p><p>Then look at: <b>XCCY</b>, which has the price.</p>");
+  var q = doubts(D);
+  $("doubt").hidden = !(q.unread.length + q.review.length);
+  $("doubt").innerHTML = (q.unread.length ? "<p>" + chip("NOT DISCOUNTED") + " A Fed notice could not be read: " + q.unread.map(day).join(", ") + ". Changes that cross that week can include a jump that is not credit.</p>" : "") + (q.review.length ? "<p>" + chip("UNDER REVIEW") + " A Fed notice has changed: " + q.review.map(day).join(", ") + ". The numbers keep the earlier copy.</p>" : "") + "<p>See section 06.</p>";
   var out = outliers(D);
   $("outliers").innerHTML = out.length ? out.slice(0, 8).map(function (x) { return '<p style="padding:5px 0"><b>' + x.name + '</b>: <b class="num">' + dusd(x.change) + "</b>" + e(x.est) + " in " + x.weeks + " weeks. " + (x.pct >= 50 ? "Higher than " + f(x.pct, 0) : "Lower than " + f(100 - x.pct, 0)) + "% of the last three years.</p>"; }).join("") : "<p>Nothing is rare this week.</p>";
 

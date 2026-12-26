@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""US Bank Credit & Funding Desk (H.8) engine v1.1.
+"""US Bank Credit & Funding Desk (H.8) engine v1.2.
 
 Rules: docs/US_BANK_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
 
@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
@@ -24,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import usd_desk as U  # noqa: E402  calendar, CSV, GDP dates, percentiles and loss control, already audited
 from usd_desk import DeskError, ISO, NY, UTC, add_bd, at_ny, is_bd, pct_rank  # noqa: E402
 
-VERSION = "1.1"
+VERSION = "1.2"
 SCHEMA = "us-bank-desk-v1"
 START = "2015-01-07"
 NOTES_URL = "https://www.federalreserve.gov/releases/h8/h8notes.htm"
@@ -112,63 +113,115 @@ def item_key(name):
     raise ValueError("unknown item: %s" % n)
 
 
-ITEM = re.compile(r"([A-Za-z][^$;.]*?),?\s*([+-]?)\$(\d+(?:\.\d+)?)")
+def plain(p):
+    """Text of a notice with one way of writing a fall: -$5.4. The Fed's own text is kept apart for the page."""
+    p = "".join("-" if unicodedata.category(c) == "Pd" or c in "\u2212\u207b\u2043" else "" if unicodedata.category(c) == "Cf" else c for c in p)
+    p = re.sub(r"(?:\bminus|\bnegative|(?<=[\s,])-)\s+\$", "-$", p)
+    p = re.sub(r"(?:\bplus|(?<=[\s,])\+)\s+\$", "+$", p)
+    return re.sub(r"\$\s*([+-])\s*(?=\d)", r"\1$", p)
+
+
+NUM = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?: (billion|million))?(?![\w,.]*\d)"
+ITEM = re.compile(r"[;,\s]*(?:and )?([A-Za-z][A-Za-z ,'()&-]*?),?\s*([+-]?)\$" + NUM + r"(?=\s*(?:[;,.]| and |$))")
+LEFT = re.compile(r"[;,\s]*(?:and )?\$" + NUM + r" ([A-Za-z][A-Za-z ,'()&-]*?)(?=\s*;|\s*,? and \$|$)")
+OFF = 0.35                                                         # $ billions: the notices round each amount to 0.1
+
+
+def billions(amount, unit):
+    return float(amount.replace(",", "")) / (1000 if unit == "million" else 1)
+
+
+def read_list(text, rx=ITEM):
+    """Every item of a list. The whole list must be understood: what is left over is never skipped."""
+    out, i, text = [], 0, text.strip().rstrip(" ;.,")
+    while i < len(text):
+        m = rx.match(text, i)
+        if not m:
+            raise ValueError("not understood: %s" % text[i:i + 60])
+        if rx is LEFT:
+            out.append((m[3], -billions(m[1], m[2])))
+        else:
+            if m[1].endswith("-"):
+                raise ValueError("doubtful sign: %s" % m[0])
+            out.append((m[1], billions(m[3], m[4]) * (-1 if m[2] == "-" else 1)))
+        i = m.end()
+    if not out:
+        raise ValueError("empty list")
+    return out
+
+
+def squares(p, assets, debts):
+    """The notice against itself: assets less liabilities must give the residual the Fed states."""
+    total = sum(-a if "allowance" in n.lower() else a for n, a in assets) - sum(a for _, a in debts)
+    m = re.search(r"residual \(assets less liabilities\) (?:increased|decreased) \$" + NUM, p)
+    if m:                                                          # by size: on 30 Sep 2026 the Fed wrote the direction the other way round
+        return abs(abs(total) - billions(m[1], m[2])) <= OFF
+    if abs(total) <= OFF:
+        return True
+    m = re.search(r"(?:acquired|divested|increased) \$" + NUM, p)  # one side only: against the size of the operation
+    return bool(m) and abs(abs(total) - billions(m[1], m[2])) <= 0.15 * billions(m[1], m[2])
 
 
 def read_paragraph(p):
-    """Items of one paragraph of the Fed, in $ millions and with sign. None if it cannot be read."""
-    p = re.sub(r"\([^()]*\$[^()]*\)", "", p)                      # details in brackets repeat an amount already given
+    """Items of one paragraph of the Fed, in $ millions and with sign. None if there is any doubt."""
+    p = re.sub(r"\([^()]*\$[^()]*\)", "", plain(p))               # details in brackets repeat an amount already given
     out = {}
 
-    def add(name, amount):
-        k = item_key(name)
-        if k:
-            out[k] = round(out.get(k, 0) + amount * 1000, 1)
+    def add(items):
+        for name, amount in items:
+            k = item_key(name)
+            if k:
+                out[k] = round(out.get(k, 0) + amount * 1000, 1)
+        return out
 
-    m = re.search(r"reclassified (\$.*?) to ((?:all )?other .*|commercial .*|consumer .*|real estate .*)", p)
+    m = re.search(r"reclassified (\S*\$.*?) to ((?:all )?other .*|commercial .*|consumer .*|real estate .*)", p)
     if m:
-        left = [(n, -float(a)) for a, n in re.findall(r"\$(\d+(?:\.\d+)?) billion ([a-zA-Z][^$]*?)(?=;? and \$|; \$|; and \$|$)", m.group(1))]
-        tail = re.split(r"\.\s+The residual|\.\s+These|\.\s*$", m.group(2))[0]
-        right = [(n, float(a)) for n, s, a in ITEM.findall(tail)]
-        if not left or not right or abs(sum(a for _, a in left + right)) > 5:
+        moved = read_list(m[1], LEFT) + read_list(re.split(r"\.\s+The residual|\.\s+These|\.\s*$", m[2])[0])
+        if any(a < 0 for _, a in moved[len(read_list(m[1], LEFT)):]) or not squares(p, moved, []):
             return None
-        for n, a in left + right:
-            add(n, a)
-        return out
-    parts = re.findall(r"major (?:asset|liability) items? affected (?:were|was) the following: (.*?)(?=\.\s+The (?:major|residual)|\.\s*$|$)", p)
-    if parts:
-        items = [x for part in parts for x in ITEM.findall(part)]
-        if not items:
-            return None
-        flip = "divested" in p and not any(s == "-" for _, s, _ in items)
-        for n, s, a in items:
-            add(n, -float(a) if (s == "-") != flip else float(a))
-        return out
-    m = re.search(r"(acquired|divested) \$(\d+(?:\.\d+)?) billion in loans \(([^)]*)\)", p)
+        return add(moved)
+    side = {}
+    for kind, part in re.findall(r"major (asset|liability) items? affected (?:were|was) the following: (.*?)(?=\.\s+The (?:major|residual)|\.\s*$|$)", p):
+        side.setdefault(kind, []).extend(read_list(part))
+    if side:
+        assets, debts = side.get("asset", []), side.get("liability", [])
+        if "divested" in p and not any(a < 0 for _, a in assets + debts):
+            assets, debts = [(n, -a) for n, a in assets], [(n, -a) for n, a in debts]
+        return add(assets + debts) if squares(p, assets, debts) else None
+    m = re.search(r"(acquired|divested) \$" + NUM + r" in loans \(([^)]*)\)", p)
     if m:
-        add(m.group(3), float(m.group(2)) * (1 if m.group(1) == "acquired" else -1))
-        return out
-    moved = re.findall(r"(?:, | and |^)([A-Za-z][^$]*?) (?:are|is) estimated to have (increased|decreased) \$(\d+(?:\.\d+)?)", p)
-    if moved:
-        for n, w, a in moved:
-            add(re.sub(r"^.*\d{4}, ", "", n), float(a) * (1 if w == "increased" else -1))
-        return out
-    return None
+        return add([(m[4], billions(m[2], m[3]) * (1 if m[1] == "acquired" else -1))])
+    moved = [(re.sub(r"^.*\d{4}, ", "", n), billions(a, u) * (1 if w == "increased" else -1)) for n, w, a, u in
+             re.findall(r"(?:, | and |^)([A-Za-z][^$]*?) (?:are|is) estimated to have (increased|decreased) \$" + NUM, p)]
+    return add(moved) if moved and squares(p, moved, []) else None
+
+
+def written(p):
+    """Amounts as written, without their sign: a real correction changes them, a new way of printing does not."""
+    return " ".join("%g" % billions(a, u) for a, u in re.findall(r"\$" + NUM, plain(p)))
+
+
+def mark(p):
+    """Mark of the text. Signs, amounts and decimals count; spaces and other punctuation do not."""
+    return hashlib.sha256(re.sub(r"[^\w$+.-]|\.(?!\d)|(?<!\s)-(?!\$)", "", re.sub(r"\s+", " ", plain(p))).encode()).hexdigest()[:12]
 
 
 def parse_notes(page, since=START):
     """Every notice since the start of the series: date, who, text and items."""
     out, seen = [], set()
-    for d, body in re.findall(r'<a name="notes_(\d{8})">.*?</h3></center>(.*?)</div>', page, re.S):
+    blocks = re.findall(r'<a name="notes_(\d{8})">.*?</h3></center>(.*?)</div>', page, re.S)
+    if len(blocks) != len(re.findall(r"""name\s*=\s*["']?notes_\d""", page)):
+        raise DeskError("the page of notices has dates that cannot be read")
+    for d, body in blocks:
         iso = "%s-%s-%s" % (d[:4], d[4:6], d[6:])
         date.fromisoformat(iso)
         if iso < since:
             continue
         for raw in re.split(r"</p>", body):
             p = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", raw))).strip()
-            if not p or "billion" not in p:
+            if not re.search(r"\$|billion|million", p):
                 continue
-            same = (iso, re.sub(r"\W", "", p))
+            same = (iso, mark(p))
             if same in seen:                                       # the page repeats one paragraph word for word
                 continue
             seen.add(same)
@@ -177,7 +230,7 @@ def parse_notes(page, since=START):
                 items = read_paragraph(p)
             except ValueError:
                 items = None
-            out.append({"date": iso, "who": who, "id": hashlib.sha256(same[1].encode()).hexdigest()[:12], "text": p, "items": items})
+            out.append({"date": iso, "who": who, "id": same[1], "written": written(p), "text": p, "items": items})
     if not out:
         raise DeskError("the page of notices has no notices")
     return sorted(out, key=lambda x: x["date"], reverse=True)
@@ -186,16 +239,19 @@ def parse_notes(page, since=START):
 def merge_notices(prev, new):
     """(notices to use, dates under review, corrections). A notice already published never goes away on its own.
 
-    New notices enter. The same notice with other amounts is an official correction: it enters and is recorded.
-    If one is missing, unreadable now or about other lines, that date keeps the published copy until somebody accepts the change.
+    New notices enter. The same notice with other amounts written, on the same lines and with the same signs, is an official correction:
+    it enters and is recorded. Anything else (missing, unreadable, other lines, other signs, or read differently with the same amounts
+    written) keeps the published copy of that date until somebody accepts the change.
     """
     use, review, fixed = [], [], []
     for d in sorted({n["date"] for n in prev + new}, reverse=True):
         was, now, lost, here = [n for n in prev if n["date"] == d], [n for n in new if n["date"] == d], [], []
         left = list(now)
-        for same in (lambda a, b: a["id"] == b["id"] and (a["items"] is None or b["items"] is not None),
+        signs = lambda n: {k: v > 0 for k, v in n["items"].items()}
+        for same in (lambda a, b: a.get("id") == b["id"] and a["items"] == b["items"],
                      lambda a, b: a["who"] == b["who"] and a["items"] == b["items"],
-                     lambda a, b: a["who"] == b["who"] and b["items"] is not None and (a["items"] is None or set(a["items"]) == set(b["items"]))):
+                     lambda a, b: a["who"] == b["who"] and b["items"] is not None and (
+                         a["items"] is None or (signs(a) == signs(b) and a.get("written", b["written"]) != b["written"]))):
             lost = []
             for a in was:
                 b = next((x for x in left if same(a, x)), None)
@@ -276,12 +332,18 @@ def rule_release(wed):
     return d if is_bd(d) else add_bd(d, -1)
 
 
-def releases(as_of, today, fetcher=None):
-    official = []
+def official_days(today, saved, fetcher=None):
+    """Official release days. If the calendar does not answer, the last one that did."""
     try:
-        official = U.parse_calendar((fetcher or U.curl)(CAL_URL % (today - timedelta(14), today + timedelta(28))))
+        days = U.parse_calendar((fetcher or U.curl)(CAL_URL % (today - timedelta(14), today + timedelta(28))))
     except (DeskError, OSError):
-        pass
+        days = []
+    return days or [date.fromisoformat(d) for d in saved]
+
+
+def releases(as_of, today, fetcher=None, saved=(), official=None):
+    if official is None:
+        official = official_days(today, saved, fetcher)
     out, wed = [], as_of + timedelta(7)
     while wed <= today + timedelta(14):
         # each week owns seven days of the calendar, from its Thursday to the Wednesday after
@@ -450,7 +512,8 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     if old and old.get("as_of", "") > as_of:
         raise DeskError("source is older (%s) than the published file (%s)" % (as_of, old["as_of"]))
     today = now.astimezone(NY).date()
-    (_, out_on, _), *rel = releases(date.fromisoformat(as_of) - timedelta(7), today, cal_fetcher)
+    official = official_days(today, (old or {}).get("calendar", []), cal_fetcher)
+    (_, out_on, _), *rel = releases(date.fromisoformat(as_of) - timedelta(7), today, official=official)
     if now < at_ny(out_on, 16, 15):
         raise DeskError("the week of %s is not released until %s 16:15 New York" % (as_of, out_on))
     gone = U.lost(old, r, now)
@@ -569,7 +632,7 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     for m in mom:
         m["name"] = names.get(m["id"], m["name"])
     return {
-        "schema": SCHEMA, "version": VERSION, "vote": 0, "as_of": as_of, "generated_at": now.astimezone(UTC).strftime(ISO),
+        "schema": SCHEMA, "version": VERSION, "vote": 0, "calendar": [d.isoformat() for d in official], "as_of": as_of, "generated_at": now.astimezone(UTC).strftime(ISO),
         "next_release": None if not nxt else {"week": nxt[0].isoformat(), "at": at_ny(nxt[1], 16, 15).astimezone(UTC).strftime(ISO), "official": nxt[2]},
         "credit": credit, "funding": {"state": funding, "gauges": gauges, "notices": near}, "bridge": bridge, "who": who, "momentum": mom,
         "groups": group, "ratios": ratios, "gaps": gaps,
@@ -596,7 +659,7 @@ def replay(r, page):
 def substance(doc):
     if not doc:
         return doc
-    d = {k: v for k, v in doc.items() if k != "generated_at"}
+    d = {k: v for k, v in doc.items() if k not in ("generated_at", "calendar")}
     d["notices"] = {k: v for k, v in d["notices"].items() if k != "read_at"}
     return d
 
