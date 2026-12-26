@@ -1,6 +1,6 @@
-# USD Liquidity Desk (H.4.1) · Reglas v3.3
+# USD Liquidity Desk (H.4.1) · Reglas v3.4
 
-Página de contexto: **VOTE 0**. Las reglas v3.0 se escribieron el 26-dic-2026 antes de pasar el histórico por ellas. Las v3.1, v3.2 y v3.3, del mismo día, corrigen los fallos de tres auditorías externas. Los cambios y su efecto están en los puntos 12 a 14.
+Página de contexto: **VOTE 0**. Las reglas v3.0 se escribieron el 26-dic-2026 antes de pasar el histórico por ellas. Las v3.1 a v3.4, del mismo día, corrigen los fallos de cuatro auditorías externas. Los cambios y su efecto están en los puntos 12 a 15.
 
 ## 1. Qué responde
 1. ¿Suben o bajan las reservas bancarias?
@@ -81,9 +81,9 @@ La página repite el cálculo cada minuto con el reloj. Una serie que caduca dej
 **Perder un dato no es una mejora.** Un archivo nuevo se rechaza, y queda el último bueno, en estos casos:
 - Desaparece una fecha ya recibida de cualquiera de las 39 series. El archivo guarda, por serie, la primera fecha, la última y los huecos que ya tenía, así que la comparación es completa.
 - La fecha de financiación retrocede.
-- Hay una fecha imposible: fin de semana, festivo, o un dato que aún no puede haberse publicado. Se mira también la hora de Nueva York: SOFR y EFFR nunca antes de las 6:00 del día hábil siguiente; operaciones de la Fed, nunca antes de las 8:00 de su día; H.4.1, nunca antes de las 16:00 del día siguiente.
+- Hay una fecha imposible: fin de semana, festivo, o un dato que aún no puede haberse publicado. Se mira también la hora de Nueva York: SOFR nunca antes de las 8:00 del día hábil siguiente y EFFR nunca antes de las 9:00, que son sus horas habituales; operaciones de la Fed, nunca antes de las 8:00 de su día; H.4.1, nunca antes de las 16:00 del día siguiente.
 
-Excepción: IORB y el techo del rango se anuncian antes y admiten hasta 7 días por delante. Una fecha anunciada que aún no ha llegado puede retirarse; una pasada, no.
+Excepción: IORB y el techo del rango se anuncian antes y admiten hasta 7 días por delante. Una fecha anunciada puede retirarse mientras no haya llegado su día, según el reloj de la actualización en curso. Desde ese mismo día queda protegida como las demás.
 
 Si el archivo bueno envejece, la página lo marca LATE y pasa a INCOMPLETE. Si la fuente retira un dato de forma oficial, se acepta a mano con un motivo. Queda escrito en la página dato por dato: serie, fecha, valor anterior si se conserva, motivo y día.
 
@@ -130,3 +130,10 @@ Umbrales, anclas, percentiles y familias: **sin tocar**. El histórico sale idé
 - Hora mínima de publicación, controles también en el histórico y registro de cada pérdida aceptada.
 - Correcciones de tipos y operaciones anotadas.
 - Comprobado que la protección no bloquea días normales: 66 actualizaciones simuladas con datos reales en Semana Santa, Juneteenth, Acción de Gracias, fin de mes y Navidad de 2026, sin un solo rechazo.
+
+## 15. Cambios de la v3.3 a la v3.4
+Umbrales, anclas, percentiles y familias: **sin tocar**. El histórico sale idéntico, línea por línea.
+- La excepción de los tipos anunciados usa la fecha de hoy, no la del archivo anterior.
+- SOFR y EFFR, cada uno con su hora.
+- Prueba de borrado masivo con datos reales, en 7 parejas de momentos (Semana Santa, 4 de julio, PIB, Acción de Gracias, fin de mes y Navidad): 3.9 millones de datos ya recibidos borrados a propósito, todos detectados y nombrados.
+- El primer archivo publicado ya lleva el registro de fechas. Los archivos de prueba v3.0 a v3.2 no sirven como archivo anterior: el motor los rechaza.

@@ -401,6 +401,54 @@ class ThirdAudit(unittest.TestCase):
         self.assertEqual((x["n"], x["items"][0]["date"], x["items"][0]["unit"]), (1, "2026-12-22", "bp"))
 
 
+class FourthAudit(unittest.TestCase):
+    """Points of the audit of v3.3."""
+
+    def later_world(self, last):
+        r = copy.deepcopy(W)
+        days = [d for d in ("2026-12-24", "2026-12-28") if d <= last]
+        for d in days:
+            r["SOFR"][d] = r["SOFR99"][d] = 4.85
+            for s in ("SOFR1", "SOFRVOL", "EFFR", "RPONTTLD", "RRPONTTLD"):
+                r[s][d] = r[s]["2026-12-23"]
+        for d in ("2026-12-29", "2026-12-30"):
+            r["IORB"][d], r["DFEDTARU"][d] = 4.15, 4.25
+        return r
+
+    def test_an_announced_rate_is_protected_once_its_day_comes(self):
+        old = build()                                    # 26 December; IORB known up to the 28th
+        full = self.later_world("2026-12-28")
+        on29 = datetime(2026, 12, 29, 17, tzinfo=timezone.utc)
+        doc = build(full, now=on29, old=old)
+        self.assertEqual((doc["stress"]["state"], doc["stress"]["as_of"]), ("TIGHTENING", "2026-12-28"))
+        for s in ("IORB", "DFEDTARU"):
+            cut = lambda r: without(r, (s,), "2026-12-28", "2026-12-28")
+            with self.assertRaisesRegex(U.DeskError, s + " 2026-12-28"):
+                build(cut(copy.deepcopy(full)), now=on29, old=old)
+            with self.assertRaisesRegex(U.DeskError, s + " 2026-12-28"):
+                build(cut(copy.deepcopy(W)), now=datetime(2026, 12, 28, 17, tzinfo=timezone.utc), old=old)
+            build(cut(copy.deepcopy(W)), old=old)        # on the 26th it is still only an announcement
+
+    def test_each_rate_has_its_own_hour(self):
+        r = copy.deepcopy(W)
+        for s in ("IORB", "DFEDTARU"):
+            without(r, (s,), "2026-12-28")
+        at = lambda h, m: datetime(2026, 12, 24, h + 5, m, tzinfo=timezone.utc)
+        with self.assertRaisesRegex(U.DeskError, "SOFR"):
+            build(r, now=at(7, 59))
+        with self.assertRaisesRegex(U.DeskError, "EFFR"):
+            build(r, now=at(8, 59))
+        build(r, now=at(9, 1))
+
+    def test_shipped_file_carries_the_record_of_received_dates(self):
+        import json
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "usd_liquidity_desk.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertEqual({x["id"] for x in doc["status"]}, set(U.S))
+        for x in doc["status"]:
+            self.assertTrue({"first", "last", "holes"} <= set(x), x["id"])
+
+
 class Dates(unittest.TestCase):
     def test_holiday_week(self):
         nr = build()["next_release"]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""USD Liquidity Desk (H.4.1) engine v3.3.
+"""USD Liquidity Desk (H.4.1) engine v3.4.
 
 Rules: docs/USD_LIQUIDITY_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
 
@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
-VERSION = "3.3"
+VERSION = "3.4"
 SCHEMA = "usd-liquidity-desk-v1"
 CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=%s&cosd=%s"
 CAL_URL = "https://fred.stlouisfed.org/releases/calendar?rid=20&vs=%s&ve=%s&view=week"
@@ -515,8 +515,8 @@ def check_dates(r, now):
     for s, (_, freq, _, _, _) in S.items():
         for iso in r[s]:
             d = date.fromisoformat(iso)
-            if freq == "D":                          # rates: next business morning, never before 6:00 New York
-                ok = is_bd(d) and now >= at_ny(add_bd(d, 1), 6, 0)
+            if freq == "D":                          # rates: next business day, SOFR at 8:00 and EFFR at 9:00 New York
+                ok = is_bd(d) and now >= at_ny(add_bd(d, 1), 9 if s == "EFFR" else 8, 0)
             elif freq == "O":                        # operations: the same day, never before 8:00
                 ok = is_bd(d) and now >= at_ny(d, 8, 0)
             elif freq == "W":                        # H.4.1: the next day at 16:30 at the earliest
@@ -546,18 +546,18 @@ def received(freq, values):
     return {"first": first, "last": last, "holes": [d for d in expected(freq, first, last) if d not in values]}
 
 
-def lost(old, r):
+def lost(old, r, now):
     """Every value the published file had received and the source no longer gives."""
     out = []
     if not old:
         return out
-    seen = datetime.strptime(old["generated_at"], ISO).replace(tzinfo=UTC).astimezone(NY).date().isoformat()
+    today = now.astimezone(NY).date().isoformat()
     wk = old["weekly"]
     for x in old["status"]:
         s, holes = x["id"], set(x["holes"])
         for d in expected(x["freq"], x["first"], x["last"]) if s in r else ():
-            # an announced policy rate may still change before its day comes
-            if d in holes or d in r[s] or (x["freq"] == "P" and d > seen):
+            # an announced policy rate may still change until its day comes, by the clock of this run
+            if d in holes or d in r[s] or (x["freq"] == "P" and d > today):
                 continue
             was = x["value"] if d == x["last"] else wk["cols"][s][wk["dates"].index(d)] if s in wk["cols"] and d in wk["dates"] else None
             out.append({"series": s, "date": d, "old": was})
@@ -573,7 +573,7 @@ def build(r, now, old=None, cal_fetcher=None, accept=None):
     as_of = wed[-1]
     if old and old.get("as_of", "") > as_of:
         raise DeskError("source is older (%s) than the published file (%s)" % (as_of, old["as_of"]))
-    gone = lost(old, r)
+    gone = lost(old, r, now)
     if gone and not accept:
         raise DeskError("published values have disappeared (%d): %s" % (
             len(gone), ", ".join("%s %s" % (x["series"], x["date"]) for x in gone[:6])))
