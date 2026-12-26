@@ -1,4 +1,4 @@
-# US Bank Credit & Funding Desk (H.8) · Reglas v1.1
+# US Bank Credit & Funding Desk (H.8) · Reglas v1.2
 
 Página de contexto: **VOTE 0**. Reglas escritas el 26-dic-2026, **antes** de pasar el histórico por ellas.
 
@@ -31,11 +31,15 @@ Cada línea contra otra línea publicada, todas las semanas, tolerancia 2 millon
 La Fed avisa cuando un banco compra o vende carteras a entidades que no son bancos, o cuando cambia préstamos de casilla. FRED **no** corrige esos saltos. El 1-ene-2025 los préstamos a financieras no bancarias subieron 236 mil millones en una semana solo por un cambio de casilla.
 - El motor lee la página oficial de avisos, saca los importes y los resta. Todas las variaciones, porcentajes y percentiles de la página van **sin esos saltos**. El nivel es siempre el publicado.
 - Si en la ventana hay un aviso, la cifra lleva **EST**: la Fed da el importe redondeado y sin ajuste estacional.
-- Signos: los importes con signo van como están escritos. En un aviso de venta («divested») sin ningún signo, son bajadas. En un cambio de casilla, lo que está antes de «to» baja y lo que está después sube. Las dos partes deben cuadrar con un margen de 5 mil millones.
+- Signos: los importes con signo van como están escritos. En un aviso de venta («divested») sin ningún signo, son bajadas. En un cambio de casilla, lo que está antes de «to» baja y lo que está después sube. 
+- El signo se lee igual se escriba como se escriba: guion, signo menos, raya, entidad HTML, espacio en medio, detrás del dólar o la palabra «minus». Los importes en «million» se pasan a miles de millones.
+- La lista se lee entera o no se lee: si queda algo sin entender, el aviso no se usa.
+- **Cada aviso tiene que cuadrar consigo mismo:** activos menos pasivos = el residual que da la propia Fed, con margen de 0.35 mil millones por redondeo. Si no da residual, el resultado debe ser cero o, si solo hay un lado, parecido al tamaño de la operación (15 %). El cuadre se mira por tamaño, sin dirección: el 30-sep-2026 la Fed escribió la dirección al revés. Los 64 avisos leídos desde 2015 cumplen.
 - Un aviso que el motor no sabe leer se enseña con **NOT DISCOUNTED** y no se resta nada.
 - Los avisos no dicen si afectan a bancos grandes o pequeños. Los medidores por grupo no se corrigen: si hay un aviso con depósitos o deuda en la ventana, se dice al lado.
 - Si la página de avisos no responde, se conservan los ya leídos con la fecha de la última lectura.
-- Cada aviso ya usado se vigila uno a uno: fecha, grupo, líneas, importes y huella del texto. Un aviso nuevo entra solo. Una corrección de importes de la Fed entra sola y queda anotada. Si un aviso desaparece, deja de poder leerse o cambia de líneas, esa fecha conserva la copia anterior y la página pone **UNDER REVIEW** hasta que alguien acepte el cambio con un motivo.
+- Cada aviso ya usado se vigila uno a uno: fecha, grupo, líneas, importes y huella del texto. Un aviso nuevo entra solo. Una corrección de la Fed entra sola y queda anotada si cambian los importes escritos, con las mismas líneas y los mismos signos. Si un aviso desaparece, deja de poder leerse, cambia de líneas o de signo, o se lee distinto con los mismos importes escritos, esa fecha conserva la copia anterior y la página pone **UNDER REVIEW** hasta que alguien acepte el cambio con un motivo.
+- Un aviso de las últimas 52 semanas sin leer o en revisión se dice arriba del todo, en la sección 01.
 
 ## 5. Crédito
 Variación de 13 semanas del crédito bancario, en % del nivel de partida y sin saltos.
@@ -93,7 +97,7 @@ Cuatro. Cada uno tiene **una** condición que lo define; sin ella está NOT ACTI
 En A, si los préstamos no suben, la condición no se cumple.
 
 ## 9. Vigencia
-El H.8 sale el viernes de la semana siguiente a las 16:15 de Nueva York. Si el viernes es festivo, el jueves. Si el calendario oficial de FRED da otra fecha, vale esa. FRESH: es el último que debería existir. DUE: ya pasó la hora, con 15 minutos de margen para que FRED cargue el dato. LATE: pasó un día hábil más. Con LATE no hay estados: la página pone INCOMPLETE. La página lo recalcula cada minuto.
+El H.8 sale el viernes de la semana siguiente a las 16:15 de Nueva York. Si el viernes es festivo, el jueves. Si el calendario oficial de FRED da otra fecha, vale esa. Si el calendario no responde, vale el último que respondió; la regla del viernes solo se usa si no hay ninguno. FRESH: es el último que debería existir. DUE: ya pasó la hora, con 15 minutos de margen para que FRED cargue el dato. LATE: pasó un día hábil más. Con LATE no hay estados: la página pone INCOMPLETE. La página lo recalcula cada minuto.
 
 ## 10. Protecciones
 Fecha imposible, miércoles perdido, control que no cuadra, dato publicado que desaparece o fuente más vieja que lo publicado: no se escribe y se conserva el archivo anterior. Las revisiones se anotan. El H.8 revisa semanas anteriores en casi cada entrega: es normal.
@@ -145,3 +149,13 @@ Crédito, financiación y puente exterior: **idénticos en las 558 semanas**. Ni
 - Textos: fuera las causas que el H.8 no puede probar (depósitos que «van» a otro banco, bancos que «dejan de prestar», dólares que «entran»).
 - Nuevo: tabla de quién aumenta la deuda, por grupo, que cuadra con el total; préstamos a financieras por grupo; contribución de cada sector en puntos.
 - Pruebas: 58 del motor y 17 de la página. Las 55 de la v1.0 siguen iguales.
+
+## 15. Cambios de la v1.2 (26-dic-2026, segunda vuelta de Astra)
+Los tres estados, el escenario D (81) y las 11 semanas sin impulso quedan **igual que en la v1.1**. Los 65 avisos dan los mismos importes. Ningún umbral de estado ha cambiado.
+
+- **R11-01:** un signo menos escrito con otro carácter cambiaba el importe y podía apagar el escenario A. Al buscar la misma familia aparecieron más casos: signo detrás del dólar, entre paréntesis o perdido; importe en «million», que se leía mil veces mayor; miles con coma. Todos se leen bien o quedan en revisión.
+- **R11-02:** se guarda el último calendario oficial que respondió.
+- **R11-03:** el motor acepta como archivo anterior uno de la v1.0 o de la v1.1. Probado con los dos, sin archivo y con el propio.
+- **R11-04:** XCCY ayuda a juzgar; no prueba el motivo.
+- Los escenarios dicen a qué distancia está su condición principal.
+- Pruebas: 69 del motor y 20 de la página. Las 75 anteriores siguen iguales.

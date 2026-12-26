@@ -256,7 +256,7 @@ class Signs(unittest.TestCase):
 
     def test_page_with_dates_in_another_format_is_not_used(self):
         odd = NOTE + page(acquired("20261202", "consumer loans", "3.0")).replace("</h3></center>", "</h3>")
-        self.assertEqual(build(notes=odd, old=self.old)["notices"], self.old["notices"])
+        self.assertEqual(build(notes=odd, old=self.old, now=NOW + timedelta(days=1))["notices"], self.old["notices"])   # the reading date stays too
 
 
 class EarlierFile(unittest.TestCase):
