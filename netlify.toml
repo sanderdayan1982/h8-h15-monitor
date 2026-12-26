@@ -14,3 +14,21 @@
   to   = "/.netlify/functions/fred-proxy/:splat"
   status = 200
   force  = true
+
+# USD Liquidity Desk v3.0 (26-dic-2026) sustituye al panel H.4.1 en su dirección de siempre.
+# El archivo antiguo se conserva en el repositorio, sin servir: restaba al balance del miércoles la TGA media de la semana.
+[[redirects]]
+  from = "/panel_1_h41_liquidity"
+  to   = "/USD_Liquidity_Desk.html"
+  status = 200
+  force  = true
+[[redirects]]
+  from = "/Panel_1_H41_Liquidity"
+  to   = "/USD_Liquidity_Desk.html"
+  status = 200
+  force  = true
+[[redirects]]
+  from = "/Panel_1_H41_Liquidity.html"
+  to   = "/USD_Liquidity_Desk.html"
+  status = 200
+  force  = true
