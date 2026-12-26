@@ -1,3 +1,6 @@
-# t392u: la dirección del Drop H.4.1 redirige al panel sin clave en sander-monitor-h8-h15.
-# 301 permanente; cualquier ruta del Drop acaba en el mismo panel.
-/*  https://sander-monitor-h8-h15.netlify.app/panel_1_h41_liquidity  301!
+# El panel H.4.1 tiene aquí su dirección propia, para poder instalarlo en Chrome como aplicación aparte.
+# Sirve la misma página que sander-monitor-h8-h15 (una sola copia del código); no la duplica.
+# Todo lo demás, incluida la raíz, va a H.8/H.15: así funciona el enlace «H.8/H.15 Monitor» del panel.
+/panel_1_h41_liquidity  https://sander-monitor-h8-h15.netlify.app/panel_1_h41_liquidity  200!
+/custody_context.js     https://sander-monitor-h8-h15.netlify.app/custody_context.js     200!
+/*                      https://sander-monitor-h8-h15.netlify.app/:splat                 302!
