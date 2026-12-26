@@ -1,0 +1,37 @@
+# USD Liquidity Desk: builds data/usd_liquidity_desk.json from FRED. No secrets needed.
+# H.4.1 comes out Thursday 16:30 New York (next business day after a holiday). SOFR and EFFR, each business morning.
+# GitHub may start a run late or skip it, so every release has several tries. Nothing new = no commit.
+name: usd-desk
+on:
+  schedule:
+    - cron: "20 13 * * 1-5"
+    - cron: "40 14 * * 1-5"
+    - cron: "50 20 * * 1-5"
+    - cron: "50 21 * * 1-5"
+    - cron: "15 23 * * 1-5"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: usd-desk
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python test/test_usd_desk.py
+      - run: python engine/usd_desk.py
+      - name: Publish if there is something new
+        run: |
+          if [ -z "$(git status --porcelain data/usd_liquidity_desk.json)" ]; then echo "nothing new"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/usd_liquidity_desk.json
+          git commit -m "data(usd-desk): $(python -c "import json;d=json.load(open('data/usd_liquidity_desk.json'));print(d['as_of'], d['stress']['as_of'])") [skip netlify]"
+          for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && exit 0; sleep $((i * 5)); done
+          exit 1

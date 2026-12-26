@@ -1,0 +1,222 @@
+"""Tests of the USD Liquidity Desk engine. Synthetic data, no network."""
+import copy
+import os
+import sys
+import unittest
+from datetime import date, datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "engine"))
+import usd_desk as U  # noqa: E402
+
+NOW = datetime(2026, 12, 26, 17, 0, tzinfo=timezone.utc)
+CAL = "<td>Monday December 28, 2026</td><td>Thursday December 31, 2026</td><td>Thursday January 7, 2027</td>"
+
+
+def world():
+    """A small Fed that closes: reserves are what is left."""
+    wed = [date(2026, 12, 16) - timedelta(7 * i) for i in range(200)][::-1]
+    r = {s: {} for s in U.S}
+    for i, w in enumerate(wed):
+        d, k = w.isoformat(), i % 7
+        r["TREAST"][d], r["WSHOMCB"][d] = 4_000_000 + 900 * i, 2_000_000 - 700 * i
+        r["WLCFLPCL"][d] = r["WLCFLL"][d] = 5_000 + 10 * k
+        r["WORAL"][d], r["SWPT"][d] = 1, 100 + k
+        r["WALCL"][d] = r["TREAST"][d] + r["WSHOMCB"][d] + r["WLCFLL"][d] + 1 + r["SWPT"][d] + 300_000
+        r["WLFN"][d], r["WLRRAOL"][d], r["WLRRAFOIAL"][d] = 2_300_000 + 300 * i, 9_000 + 100 * k, 330_000
+        r["WLRRAL"][d] = r["WLRRAOL"][d] + r["WLRRAFOIAL"][d]
+        r["WDTGAL"][d], r["WLODL"][d] = 800_000 + 20_000 * (k - 3), 200_000
+        r["WCTCL"][d] = 45_000
+        other = 5_000
+        r["WLTLECL"][d] = r["WALCL"][d] - 45_000
+        r["WLDLCL"][d] = r["WLTLECL"][d] - r["WLFN"][d] - r["WLRRAL"][d] - other
+        r["WRBWFRBL"][d] = r["WLDLCL"][d] - r["WDTGAL"][d] - r["WLODL"][d] - 10_000
+        r["WRESBAL"][d], r["WTREGEN"][d] = r["WRBWFRBL"][d] + 50_000, r["WDTGAL"][d] - 70_000
+        r["WMTSECL1"][d] = 2_600_000 - 200 * i
+        r["TLAACBW027SBOG"][d], r["DPSACBW027SBOG"][d] = 26_000_000, 20_000_000
+    del r["TLAACBW027SBOG"]["2026-12-16"], r["DPSACBW027SBOG"]["2026-12-16"]
+    for y in range(2023, 2027):
+        for m in (1, 4, 7, 10):
+            if (y, m) <= (2026, 7):
+                r["GDP"][date(y, m, 1).isoformat()] = 30_000_000
+    d, i = date(2023, 6, 1), 0
+    while d <= date(2026, 12, 23):
+        if U.is_bd(d):
+            s = d.isoformat()
+            r["SOFR"][s], r["SOFR99"][s], r["SOFR1"][s], r["EFFR"][s] = 4.10 + i % 5 / 100, 4.20, 4.0, 4.08
+            r["SOFRVOL"][s], r["RRPONTTLD"][s], r["RPONTTLD"][s] = 3_000_000, 900, i % 3
+            i += 1
+        d += timedelta(1)
+    d = date(2023, 6, 1)
+    while d <= date(2026, 12, 28):
+        r["IORB"][d.isoformat()], r["DFEDTARU"][d.isoformat()] = 4.15, 4.25
+        d += timedelta(1)
+    return r
+
+
+W = world()
+
+
+def build(r=None, now=NOW, old=None, cal=CAL):
+    return U.build(r or copy.deepcopy(W), now, old, lambda url: cal)
+
+
+class Balance(unittest.TestCase):
+    def test_bars_add_up_to_reserves(self):
+        for n in ("1", "4", "13"):
+            a = build()["attribution"][n]
+            self.assertAlmostEqual(sum(x["effect"] for x in a["rows"]), a["reserves"], places=3)
+
+    def test_sign_of_each_liability(self):
+        a, b = W, copy.deepcopy(W)
+        d = "2026-12-16"
+        b["WDTGAL"][d] += 1000
+        b["WRBWFRBL"][d] -= 1000
+        self.assertEqual(U.signed_parts(b, d)["tga"] - U.signed_parts(a, d)["tga"], -1000)
+        self.assertAlmostEqual(sum(U.signed_parts(b, d).values()), b["WRBWFRBL"][d])
+
+    def test_net_liquidity_uses_wednesday_tga(self):
+        doc = build()
+        d = doc["as_of"]
+        self.assertEqual(doc["weekly"]["cols"]["NETLIQ"][-1], W["WALCL"][d] - W["WDTGAL"][d] - W["WLRRAOL"][d])
+
+    def test_real_week_of_16_december(self):
+        # Published values, H.4.1 of 10 and 17 December 2026: the old panel showed +0.25 %
+        a, b = 6743107 - 823025 - 281, 6749679 - 924399 - 9871
+        self.assertEqual((a, b), (5919801, 5815409))
+        self.assertAlmostEqual(100 * (b / a - 1), -1.763, places=3)
+
+    def test_not_written_if_it_does_not_close(self):
+        r = copy.deepcopy(W)
+        r["WALCL"]["2026-12-16"] += 50
+        with self.assertRaises(U.DeskError):
+            build(r)
+
+    def test_not_written_if_a_wednesday_is_missing(self):
+        r = copy.deepcopy(W)
+        for s in U.S:
+            r[s].pop("2026-11-25", None)
+        with self.assertRaises(U.DeskError):
+            build(r)
+
+    def test_not_written_if_one_series_is_behind(self):
+        r = copy.deepcopy(W)
+        r["WDTGAL"].pop("2026-12-16")
+        with self.assertRaises(U.DeskError):
+            build(r)
+
+    def test_not_written_if_source_goes_back(self):
+        with self.assertRaises(U.DeskError):
+            build(old={"as_of": "2026-12-23"})
+
+    def test_adequacy_uses_common_wednesday(self):
+        a = build()["adequacy"]["assets"]
+        self.assertEqual(a["as_of"], "2026-12-09")
+        self.assertAlmostEqual(a["value"], 100 * W["WRBWFRBL"]["2026-12-09"] / 26_000_000)
+        self.assertIsNone(a["col"][-1])
+
+    def test_no_direction_anywhere(self):
+        txt = str(build()).upper()
+        for w in ("RISK-ON", "RISK-OFF", "BULLISH", "BEARISH"):
+            self.assertNotIn(w, txt)
+        self.assertEqual(build()["vote"], 0)
+
+
+class Stress(unittest.TestCase):
+    base = [float(i % 10) for i in range(800)]
+
+    def test_one_odd_day_does_not_count(self):
+        self.assertEqual(U.gauge_state("D", self.base + [0.0, 0.0, 99.0], (">", 0))[2], "NORMAL")
+        self.assertEqual(U.gauge_state("D", self.base + [0.0, 99.0, 99.0], (">", 0))[2], "EXTREME")
+
+    def test_anchor(self):
+        low = [v - 50 for v in self.base]
+        v, p, s = U.gauge_state("D", low + [-1.0] * 3, (">", 0))
+        self.assertEqual((p, s), (100.0, "NORMAL"))
+
+    def test_window_excludes_judged_sessions(self):
+        _, p, _ = U.gauge_state("W", [1.0] * 60 + [2.0], (">=", 0))
+        self.assertEqual(p, 100.0)
+
+    def test_short_history(self):
+        self.assertEqual(U.gauge_state("D", [1.0] * 100, (">", 0))[2], "NO DATA")
+
+    def test_state_table(self):
+        P, F = "price", "facility"
+        n = lambda *hot: U.stress_state([(P, hot[i] if i < 3 else "NORMAL") for i in range(3)] + [(F, x) for x in hot[3:]])
+        N, UU, E, X = "NORMAL", "UNUSUAL", "EXTREME", "NO DATA"
+        self.assertEqual(n(N, N, N, N, N, N), "NORMAL")
+        self.assertEqual(n(N, N, N, N, E, N), "WATCH")
+        self.assertEqual(n(E, E, E, N, N, N), "TIGHTENING")
+        self.assertEqual(n(UU, N, N, UU, N, N), "FUNDING STRESS")
+        self.assertEqual(n(E, N, N, UU, N, N), "FUNDING STRESS")
+        self.assertEqual(n(E, N, N, E, N, N), "SEVERE STRESS")
+        self.assertEqual(n(X, X, N, N, N, N), "INCOMPLETE")
+        self.assertEqual(n(X, N, N, N, N, N), "NORMAL")
+
+    def test_old_rates_give_incomplete_not_normal(self):
+        doc = build(now=datetime(2027, 1, 20, 17, tzinfo=timezone.utc))
+        self.assertEqual(doc["stress"]["state"], "INCOMPLETE")
+
+    def test_history_does_not_look_ahead(self):
+        r = copy.deepcopy(W)
+        gs = U.gauge_series(r)
+        a = U.stress_at(gs, r["WRBWFRBL"], "2026-10-01")
+        for s in ("SOFR", "SOFR99", "EFFR", "RPONTTLD"):
+            for d in r[s]:
+                if d > "2026-10-01":
+                    r[s][d] *= 50
+        self.assertEqual(a, U.stress_at(U.gauge_series(r), r["WRBWFRBL"], "2026-10-01"))
+
+
+class Dates(unittest.TestCase):
+    def test_holiday_week(self):
+        nr = build()["next_release"]
+        self.assertEqual(nr, {"week": "2026-12-23", "at": "2026-12-28T21:30:00Z", "official": True})
+
+    def test_rule_when_calendar_fails(self):
+        def boom(url):
+            raise U.DeskError("x")
+        rel = U.releases(date(2026, 11, 18), date(2026, 11, 24), boom)
+        self.assertEqual(rel[0], (date(2026, 11, 25), date(2026, 11, 27), False))   # Thanksgiving
+
+    def test_summer_and_winter_hour(self):
+        self.assertEqual(U.at_ny(date(2026, 7, 2), 16, 30).astimezone(timezone.utc).hour, 20)
+        self.assertEqual(U.at_ny(date(2026, 12, 17), 16, 30).astimezone(timezone.utc).hour, 21)
+
+    def test_freshness(self):
+        rel = [(date(2026, 12, 23), date(2026, 12, 28), True)]
+        at = lambda *a: U.freshness("W", date(2026, 12, 16), datetime(*a, tzinfo=timezone.utc), rel)[0]
+        self.assertEqual(at(2026, 12, 26, 12), "FRESH")
+        self.assertEqual(at(2026, 12, 28, 22), "DUE")
+        self.assertEqual(at(2026, 12, 30, 12), "LATE")
+
+    def test_calendar_notes(self):
+        self.assertEqual(U.calendar_note(date(2026, 12, 31)), "Year-end")
+        self.assertEqual(U.calendar_note(date(2026, 9, 30)), "Quarter-end")
+        self.assertEqual(U.calendar_note(date(2026, 10, 30)), "Month-end")
+        self.assertEqual(U.calendar_note(date(2026, 4, 15)), "Tax date")
+        self.assertIsNone(U.calendar_note(date(2026, 12, 23)))
+
+
+class Files(unittest.TestCase):
+    def test_revision_is_logged(self):
+        old = build()
+        r = copy.deepcopy(W)
+        r["WMTSECL1"]["2026-12-09"] += 500
+        new = build(r, old=old)
+        self.assertEqual(new["revision_log"][0]["n"], 1)
+        self.assertEqual(new["revision_log"][0]["items"][0]["series"], "WMTSECL1")
+
+    def test_same_data_same_file(self):
+        a = build()
+        b = build(now=NOW + timedelta(hours=3), old=a)
+        self.assertEqual(U.substance(a), U.substance(b))
+
+    def test_wrong_file_is_rejected(self):
+        for bad in ("<html>busy</html>", "observation_date,OTHER\n2026-01-01,1\n", "observation_date,SOFR\n2026-01-01,.\n"):
+            with self.assertRaises(U.DeskError):
+                U.parse_csv(bad, "SOFR")
+
+
+if __name__ == "__main__":
+    unittest.main()

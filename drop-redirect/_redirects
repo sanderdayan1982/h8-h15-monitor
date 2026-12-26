@@ -1,6 +1,9 @@
 # El panel H.4.1 tiene aquí su dirección propia, para poder instalarlo en Chrome como aplicación aparte.
 # Sirve la misma página que sander-monitor-h8-h15 (una sola copia del código); no la duplica.
-# Todo lo demás, incluida la raíz, va a H.8/H.15: así funciona el enlace «H.8/H.15 Monitor» del panel.
-/panel_1_h41_liquidity  https://sander-monitor-h8-h15.netlify.app/panel_1_h41_liquidity  200!
-/custody_context.js     https://sander-monitor-h8-h15.netlify.app/custody_context.js     200!
-/*                      https://sander-monitor-h8-h15.netlify.app/:splat                 302!
+# Desde el 26-dic-2026 esa página es USD Liquidity Desk v3.0, en la misma dirección de siempre.
+# Todo lo demás, incluida la raíz, va a H.8/H.15.
+/panel_1_h41_liquidity         https://sander-monitor-h8-h15.netlify.app/panel_1_h41_liquidity         200!
+/usd_desk.js                   https://sander-monitor-h8-h15.netlify.app/usd_desk.js                   200!
+/data/usd_liquidity_desk.json  https://sander-monitor-h8-h15.netlify.app/data/usd_liquidity_desk.json  200!
+/custody_context.js            https://sander-monitor-h8-h15.netlify.app/custody_context.js            200!
+/*                             https://sander-monitor-h8-h15.netlify.app/:splat                        302!
