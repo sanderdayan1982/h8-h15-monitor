@@ -5,4 +5,5 @@
   publish = "."
   command = ""
   # Solo publica si cambia esta carpeta. El resto de commits no gasta créditos.
-  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- ."
+  # Compara con el commit anterior: sin caché, CACHED_COMMIT_REF es el propio commit y nunca publicaba.
+  ignore = "git diff --quiet $COMMIT_REF^1 $COMMIT_REF -- ."
