@@ -59,7 +59,7 @@ def load(csv_dir=None):
     with ThreadPoolExecutor(6) as ex:
         raw = dict(zip(ids, ex.map(lambda i: U.fetch(i, csv_dir), ids.values())))
     out = {k: {d: raw[k][d] * v[2] for d in raw[k] if d >= START} for k, v in S.items()}
-    out[GDP] = {d: v * 1000 for d, v in raw[GDP].items()}
+    out[GDP] = {d: v * 1000 for d, v in raw[GDP].items() if d >= "2015-01-01"}
     return out
 
 
