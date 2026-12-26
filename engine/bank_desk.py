@@ -85,7 +85,7 @@ def item_key(name):
     if n.startswith("commercial and industrial"):
         return "CI"
     if n.startswith("real estate"):
-        return "RE"
+        return "CRE" if "commercial real estate" in n else "RR"
     if n.startswith("consumer"):
         return "CO"
     if n.startswith("deposits, large time"):
@@ -100,8 +100,12 @@ def item_key(name):
         return "CA"
     if n == "loans":
         return "LX"
-    if n.startswith("mortgage-backed") or "securities" in n and "loan" not in n:
-        return "SEC"
+    if n == "securities":
+        return "SX"
+    if n.startswith("treasury and agency"):
+        return "TS"
+    if n.startswith("other securities"):
+        return "OS"
     if n.startswith("other asset") or n.startswith("other liabilit"):
         return None
     raise ValueError("unknown item: %s" % n)
@@ -178,8 +182,10 @@ def parse_notes(page, since=START):
     return sorted(out, key=lambda x: x["date"], reverse=True)
 
 
-PARTS = {"LL": ("CI", "RE", "CO", "NF", "OT", "LX"), "AO": ("NF", "OT"), "HF": ("CI", "RE", "CO"), "DE": ("LT", "OD")}
-PARTS["CR"] = PARTS["LL"] + ("SEC",)
+# what each line of the page takes from the notices. RR homes, OS other securities; LX and SX: loans and securities with no detail
+PARTS = {"RE": ("RR", "CRE"), "SEC": ("TS", "OS", "SX"), "HF": ("CI", "RR", "CRE", "CO"), "AO": ("NF", "OT"), "DE": ("LT", "OD")}
+PARTS["LL"] = PARTS["HF"] + ("NF", "OT", "LX")
+PARTS["CR"] = PARTS["LL"] + PARTS["SEC"]
 
 
 def jumps(notes, key, who=None):
@@ -247,11 +253,9 @@ def releases(as_of, today, fetcher=None):
         pass
     out, wed = [], as_of + timedelta(7)
     while wed <= today + timedelta(14):
-        rule = rule_release(wed)
-        hit = [d for d in official if timedelta(-1) <= d - rule <= timedelta(5) and d - wed >= timedelta(8)]
-        # the nearest official date; it may fall on the next Monday, never on another week's release
-        hit = [d for d in hit if d - rule_release(wed) < rule_release(wed + timedelta(7)) - d or d <= rule]
-        out.append((wed, hit[0] if hit else rule, bool(hit)))
+        # each week owns seven days of the calendar, from its Thursday to the Wednesday after
+        hit = [d for d in official if timedelta(8) <= d - wed < timedelta(15)]
+        out.append((wed, hit[0] if hit else rule_release(wed), bool(hit)))
         wed += timedelta(7)
     return out
 
@@ -320,10 +324,12 @@ def streak(line):
 def summary(key, line):
     i = len(line.raw) - 1
     d4, p4 = line.change(4), line.change(4, i - 4)
+    pc = (lambda n: line.growth(n)) if key != "ND" else (lambda n: None)     # a net balance has no meaningful % change
+    move = lambda n: (lambda j: line.growth(n, j)) if key != "ND" else (lambda j: line.change(n, j))
     return {"id": key, "name": S[key][1] if key in S else key, "level": line.raw[-1],
             **{"d%d" % n: line.change(n) for n in (1, 4, 13, 52)}, **{"j%d" % n: line.jumped(n) for n in (1, 4, 13, 52)},
-            "g4": line.growth(4), "g13": line.growth(13), "g52": line.growth(52),
-            "pct4": rank(lambda j: line.change(4, j), i), "pct13": rank(lambda j: line.growth(13, j) if line.raw[j] > 0 else line.change(13, j), i),
+            "g4": pc(4), "g13": pc(13), "g52": pc(52),
+            "pct4": rank(move(4), i), "pct13": rank(move(13), i),
             "accel": d4 - p4, "jaccel": abs(line.jumped(4)) + abs(line.jumped(4, i - 4)), "streak": streak(line)}
 
 
@@ -373,7 +379,7 @@ def lines(r, wed, notes):
     ln = {}
     for k in S:
         base, grp = (k[:-1], k[-1]) if k[-1] in "LSF" and k[:-1] in S and k not in ("LL",) else (k, None)
-        if grp in ("L", "S") or base in ("LI", "TA", "RS", "OL", "TS", "CRE"):
+        if grp in ("L", "S") or base in ("LI", "TA", "RS", "OL"):
             j = {}
         else:
             j = jumps(notes, base, "F" if grp == "F" else None)
@@ -433,9 +439,13 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     i = len(wed) - 1
     credit, funding, bridge, gauges = states_at(ln, i)
 
+    # a recent notice about deposits or debt cannot be split between large and small banks: say it beside the gauges
+    since = wed[i - 3]
+    near = [n["date"] for n in notes if n["date"] >= since and n["who"] == "US" and (n["items"] is None or {"LT", "OD", "BO"} & set(n["items"]))]
+
     # destination of the new loans
     dest = [("CI", "Businesses"), ("RE", "Real estate"), ("CO", "Consumers"), ("NF", "Nonbank financials"), ("OT", "Other loans")]
-    names = {"OT": "Other loans", "HF": "Households and businesses"}
+    names = {"OT": "Other loans", "HF": "Households and businesses", "TA": "Total assets, as published"}
     who = {}
     for n in (4, 13, 52):
         tot = ln["LL"].change(n)
@@ -479,8 +489,10 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
         row = {"key": g, "name": name, "cols": {}}
         for k in ("DE", "LT", "BO", "CA", "LL", "SEC", "ND"):
             x = ln[k + g]
+            move = lambda n: (lambda j: x.growth(n, j)) if k != "ND" else (lambda j: x.change(n, j))
             row["cols"][k] = {"level": x.raw[-1], "d1": x.change(1), "d4": x.change(4), "d13": x.change(13), "d52": x.change(52),
-                              "g4": x.growth(4), "pct4": rank(lambda j: x.change(4, j), i), "jump": x.jumped(52)}
+                              "g4": None if k == "ND" else x.growth(4), "pct4": rank(move(4), i), "pct13": rank(move(13), i),
+                              "j4": x.jumped(4), "j13": x.jumped(13), "j52": x.jumped(52)}
         group.append(row)
 
     rel = releases(date.fromisoformat(as_of), today, cal_fetcher)
@@ -512,7 +524,7 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     return {
         "schema": SCHEMA, "version": VERSION, "vote": 0, "as_of": as_of, "generated_at": now.astimezone(UTC).strftime(ISO),
         "next_release": None if not nxt else {"week": nxt[0].isoformat(), "at": at_ny(nxt[1], 16, 15).astimezone(UTC).strftime(ISO), "official": nxt[2]},
-        "credit": credit, "funding": {"state": funding, "gauges": gauges}, "bridge": bridge, "who": who, "momentum": mom,
+        "credit": credit, "funding": {"state": funding, "gauges": gauges, "notices": near}, "bridge": bridge, "who": who, "momentum": mom,
         "groups": group, "ratios": ratios, "gaps": gaps,
         "impulse": {"value": impulse[-1], "prev": impulse[-14], "gdp_quarter": gdp_at(as_of)}, "gdp_first": gdp_new,
         "notices": {"read_at": read_at, "items": [n if n["date"] >= keep else {**n, "text": ""} for n in notes]},

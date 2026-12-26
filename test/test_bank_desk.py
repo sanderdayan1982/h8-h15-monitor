@@ -1,0 +1,367 @@
+"""Tests of the US Bank Desk engine. Synthetic data, no network."""
+import copy
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "engine"))
+import bank_desk as B  # noqa: E402
+
+NOW = datetime(2026, 12, 26, 17, 0, tzinfo=timezone.utc)
+CAL = "<td>Friday December 18, 2026</td><td>Monday December 28, 2026</td><td>Thursday December 31, 2026</td>"
+WED = [(date(2026, 12, 9) - timedelta(7 * i)).isoformat() for i in range(623)][::-1]
+DCB = "Domestically chartered commercial banks "
+
+
+def page(*notes):
+    return "".join('<div><center><h3><a name="notes_%s">x</a></h3></center><p>%s</p></div>' % n for n in notes)
+
+
+NOTE = page(("20261118", DCB + "divested $7.2 billion in assets and liabilities to nonbank institutions in the week ending November 18, 2026. The major asset "
+             "items affected were the following: consumer loans, other consumer loans, automobile loans, -$1.8 billion; consumer loans, other consumer loans, all "
+             "other consumer loans, -$5.4 billion; allowance for credit losses on loans and leases, -$0.5 billion; and cash assets, $7.3 billion. The residual "
+             "(assets less liabilities) increased $0.6 billion."))
+
+
+def world():
+    """A banking system that closes, in $ millions."""
+    r = {k: {} for k in B.S}
+    for i, d in enumerate(WED):
+        w = (i * 7919) % 101 - 50                                 # small, fixed, without trend
+        put = lambda k, v: r[k].__setitem__(d, v)
+        for g, n in (("L", 3), ("S", 2), ("F", 1)):
+            put("DE" + g, 2_000_000.0 * n + 900 * n * i + 40 * n * w)
+            put("LT" + g, 300_000.0 * n + 5 * i)
+            put("BO" + g, 200_000.0 * n + 30 * n * w)
+            put("ND" + g, 100_000.0 * (1 if g == "F" else -0.1) + 100 * w)
+            put("CA" + g, 400_000.0 * n + 60 * w)
+            put("SEC" + g, 500_000.0 * n + 100 * i + 20 * w)
+            put("NF" + g, 200_000.0 * n + 80 * i + 5 * w)
+            put("LL" + g, 1_500_000.0 * n + 700 * n * i + 25 * w)
+        for k in ("DE", "LT", "BO", "ND", "CA", "SEC", "NF", "LL"):
+            put(k, sum(r[k + g][d] for g in "LSF"))
+        put("CR", r["LL"][d] + r["SEC"][d])
+        put("CI", 2_000_000.0 + 1000 * i)
+        put("RE", 3_000_000.0 + 900 * i)
+        put("CO", 1_000_000.0 + 500 * i)
+        put("AO", r["LL"][d] - r["CI"][d] - r["RE"][d] - r["CO"][d])
+        put("CRE", 1_500_000.0)
+        put("TS", 0.8 * r["SEC"][d])
+        put("OD", r["DE"][d] - r["LT"][d])
+        put("OL", 900_000.0)
+        put("LI", r["DE"][d] + r["BO"][d] + r["ND"][d] + 900_000.0)
+        put("RS", 1_500_000.0)
+        put("TA", r["LI"][d] + 1_500_000.0)
+    r["GDP"] = {date(y, m, 1).isoformat(): 30_000_000.0 for y in range(2014, 2027) for m in (1, 4, 7, 10)
+                if "2014-07" <= "%d-%02d" % (y, m) <= "2026-07"}
+    return r
+
+
+W = world()
+
+
+def build(r=None, notes=NOTE, now=NOW, old=None, **k):
+    return B.build(copy.deepcopy(r or W), notes, now, old, cal_fetcher=lambda u: CAL, **k)
+
+
+D = build()
+
+
+def shift(r, key, grp, amount, weeks=1):
+    """Move the last weeks of a group line and everything that must add up with it."""
+    r = copy.deepcopy(r)
+    for d in WED[-weeks:]:
+        for k in {"DE": ("DE", "DE" + grp, "OD", "LI", "TA"), "BO": ("BO", "BO" + grp, "LI", "TA"), "ND": ("ND", "ND" + grp, "LI", "TA")}[key]:
+            r[k][d] += amount
+    return r
+
+
+class Notices(unittest.TestCase):
+    one = staticmethod(lambda text, who="US": B.parse_notes(page(("20261118", text)))[0])
+
+    def test_signed_items(self):
+        n = B.parse_notes(NOTE)[0]
+        self.assertEqual((n["date"], n["who"], n["items"]), ("2026-11-18", "US", {"CO": -7200.0, "CA": 7300.0}))
+
+    def test_divested_without_signs_is_a_fall(self):
+        n = self.one(DCB + "divested $87 billion in assets to nonbank institutions in the week ending March 22, 2023. The major asset items affected were the "
+                     "following: securities, $27 billion; and loans, $60 billion.")
+        self.assertEqual(n["items"], {"SX": -27000.0, "LX": -60000.0})
+
+    def test_acquired_is_a_rise(self):
+        n = self.one(DCB + "acquired $9.6 billion in assets and liabilities of nonbank institutions in the week ending October 14, 2020. The major asset items "
+                     "affected were the following: consumer loans, credit cards and other revolving plans, $1.5 billion; and cash assets, $8.1 billion. The major "
+                     "liability items affected were the following: deposits, large time deposits, $2.5 billion; and deposits, other deposits, $7.1 billion.")
+        self.assertEqual(n["items"], {"CO": 1500.0, "CA": 8100.0, "LT": 2500.0, "OD": 7100.0})
+
+    RECL = ("Because of a clarification, assets of some %s were reclassified. Based on these modifications in instructions, as of the week ending July 2, 2025, %s "
+            "reclassified $49.6 billion commercial and industrial loans; $1.5 billion consumer loans, credit cards and other revolving plans; $11.3 billion "
+            "consumer loans, all other consumer loans; $5.5 billion other assets including trading assets; and $0.4 billion other asset item(s) to all other loans "
+            "and leases, loans to nondepository financial institutions, $41.7 billion and all other loans and leases, all loans not elsewhere classified, $%s "
+            "billion. The residual (assets less liabilities) decreased $0.3 billion.")
+
+    def test_reclassification_nets_out(self):
+        who = "domestically chartered commercial banks"
+        n = self.one(self.RECL % (who, who, "26.3"))
+        self.assertEqual(n["items"], {"CI": -49600.0, "CO": -12800.0, "NF": 41700.0, "OT": 26300.0})
+
+    def test_reclassification_that_does_not_square_is_not_used(self):
+        who = "foreign-related institutions"
+        n = self.one(self.RECL % (who, who, "66.3"))
+        self.assertIsNone(n["items"])
+        self.assertEqual(n["who"], "F")
+
+    def test_unknown_item_is_not_guessed(self):
+        n = self.one(DCB + "divested $7.0 billion in assets. The major asset items affected were the following: crypto tokens, -$7.0 billion.")
+        self.assertIsNone(n["items"])
+
+    def test_no_items(self):
+        self.assertIsNone(self.one(DCB + "divested $17.0 billion in assets and liabilities to nonbank institutions.")["items"])
+
+    def test_memoranda_are_not_counted_twice(self):
+        n = self.one(DCB + "acquired $5.0 billion in assets. The major asset item affected was the following: commercial and industrial loans, $5.0 billion. The "
+                     "major memoranda items affected were the following: loans with original amounts of $1,000,000 or less, commercial and industrial loans to "
+                     "U.S. addressees, $1.7 billion.")
+        self.assertEqual(n["items"], {"CI": 5000.0})
+
+    def test_brackets_and_repeated_paragraph(self):
+        t = DCB + "acquired $2.7 billion in assets. The major liability item affected was the following: borrowings, $2.7 billion (borrowings from others, $2.2 billion)."
+        self.assertEqual(self.one(t)["items"], {"BO": 2700.0})
+        self.assertEqual(len(B.parse_notes(page(("20171004", t), ("20171004", t.replace("assets.", "assets .")))) ), 1)
+
+    def test_empty_page(self):
+        with self.assertRaises(B.DeskError):
+            B.parse_notes("<html>maintenance</html>")
+
+
+class Jumps(unittest.TestCase):
+    def test_jump_leaves_the_change_and_not_the_level(self):
+        r = copy.deepcopy(W)
+        i = WED.index("2026-11-18")
+        for d in WED[i:]:
+            r["CO"][d] -= 7200.0
+            r["AO"][d] += 7200.0
+        a = {m["id"]: m for m in build(r)["momentum"]}["CO"]
+        b = {m["id"]: m for m in build(W, page(("20150225", DCB + "divested $1 billion in assets."))) ["momentum"]}["CO"]
+        self.assertAlmostEqual(a["d13"], b["d13"])
+        self.assertAlmostEqual(a["level"], b["level"] - 7200)
+        self.assertEqual((a["j1"], a["j4"], a["j13"]), (0, -7200.0, -7200.0))
+
+    def test_detail_reaches_the_line_and_its_total(self):
+        n = page(("20261118", DCB + "acquired $9 billion in assets. The major asset items affected were the following: real estate loans, residential real estate loans, "
+                  "closed-end residential loans, $1.0 billion; real estate loans, commercial real estate loans, secured by multifamily properties, $2.0 billion; Treasury "
+                  "and agency securities, non-MBS, $3.0 billion; and other securities, non-MBS, $4.0 billion."))
+        ln = B.lines(W, WED, B.parse_notes(n))
+        self.assertEqual([ln[k].jump.get("2026-11-18") for k in ("CRE", "RE", "TS", "SEC", "LL", "CR", "HF", "CI")], [2000, 3000, 3000, 7000, 3000, 10000, 3000, None])
+
+    def test_same_percentile_in_every_table(self):
+        g = {x["key"]: x for x in D["funding"]["gauges"]}
+        for x in D["groups"][:2]:
+            self.assertAlmostEqual(100 - g["DE" + x["key"]]["pct3y"], x["cols"]["DE"]["pct4"])
+
+    def test_window_edges(self):
+        ln = B.Line(WED, [0.0] * len(WED), {WED[-5]: 10.0, WED[-4]: 5.0})
+        self.assertEqual((ln.jumped(3), ln.jumped(4), ln.jumped(5)), (0, 5.0, 15.0))
+        self.assertEqual((ln.change(3), ln.change(4), ln.change(5)), (0, -5.0, -15.0))
+
+    def test_large_and_small_are_not_corrected(self):
+        n = page(("20261202", DCB + "acquired $9 billion in assets. The major liability item affected was the following: deposits, other deposits, $9.0 billion."))
+        ln = B.lines(W, WED, B.parse_notes(n))
+        self.assertEqual((ln["DEL"].jump, ln["DES"].jump, ln["DE"].jump), ({}, {}, {"2026-12-02": 9000.0}))
+        self.assertEqual(build(W, n)["funding"]["notices"], ["2026-12-02"])
+        self.assertEqual(D["funding"]["notices"], [])
+
+    def test_foreign_notice_goes_to_the_foreign_group(self):
+        n = page(("20261202", "Foreign-related institutions acquired $9 billion in assets. The major liability item affected was the following: net due to related "
+                  "foreign offices, $9.0 billion."))
+        ln = B.lines(W, WED, B.parse_notes(n))
+        self.assertEqual((ln["NDF"].jump, ln["ND"].jump, ln["NDL"].jump), ({"2026-12-02": 9000.0}, {"2026-12-02": 9000.0}, {}))
+
+
+class Rules(unittest.TestCase):
+    def test_credit(self):
+        for g, p, s in ((-0.01, 90, "SHRINKING"), (0.1, 19.9, "SLOW"), (0.1, 20, "NORMAL"), (0.1, 80, "NORMAL"), (0.1, 80.1, "FAST"), (None, 5, "INCOMPLETE")):
+            self.assertEqual(B.credit_state(g, p), s)
+
+    def test_funding(self):
+        N, U_, E = "NORMAL", "UNUSUAL", "EXTREME"
+        f = lambda a, b, c, d: B.funding_state([("L", a), ("L", b), ("S", c), ("S", d)])
+        self.assertEqual(f(N, N, N, N), "NORMAL")
+        self.assertEqual(f(N, E, N, N), "WATCH")
+        self.assertEqual(f(U_, N, N, E), "PRESSURE")
+        self.assertEqual(f(N, N, U_, E), "FUNDING STRESS")
+        self.assertEqual(f(N, N, E, E), "SEVERE STRESS")
+        self.assertEqual(f(N, N, "NO DATA", E), "INCOMPLETE")
+
+    def test_bridge(self):
+        for d, p, s in ((5, 80, "DOLLARS IN"), (5, 79, "LITTLE CHANGED"), (-5, 20, "DOLLARS OUT"), (-5, 21, "LITTLE CHANGED"), (5, 10, "LITTLE CHANGED"), (None, 1, "INCOMPLETE")):
+            self.assertEqual(B.bridge_state(d, p), s)
+
+    def test_run_on_small_banks(self):
+        r = shift(shift(W, "DE", "S", -200_000.0), "BO", "S", 200_000.0)
+        d = build(r)
+        self.assertEqual(d["funding"]["state"], "SEVERE STRESS")
+        self.assertEqual([g["state"] for g in d["funding"]["gauges"]], ["NORMAL", "NORMAL", "EXTREME", "EXTREME"])
+
+    def test_rare_but_small_does_not_count(self):
+        r = shift(W, "BO", "S", 15_000.0)                             # about 0.35 % of deposits: rare here, below the anchor
+        g = build(r)["funding"]["gauges"][3]
+        self.assertGreaterEqual(g["pct3y"], 99)
+        self.assertLess(g["value"], B.ANCHOR)
+        self.assertEqual(g["state"], "NORMAL")
+
+    def test_bridge_in_and_out(self):
+        self.assertEqual(build(shift(W, "ND", "F", 90_000.0))["bridge"], "DOLLARS IN")
+        self.assertEqual(build(shift(W, "ND", "F", -90_000.0))["bridge"], "DOLLARS OUT")
+
+    def test_short_history_has_no_percentile(self):
+        ln = B.Line(WED[:60], [float(i) for i in range(1, 61)], {})
+        self.assertIsNone(B.rank(lambda j: ln.growth(13, j), 59))
+
+    def test_percentile_leaves_out_the_present(self):
+        self.assertEqual(B.rank(lambda j: float(j == 200), 200), 100.0)
+        self.assertEqual(B.rank(lambda j: 1.0, 200), 50.0)
+
+
+class Arithmetic(unittest.TestCase):
+    def test_destination_adds_up(self):
+        for n in ("4", "13", "52"):
+            w = D["who"][n]
+            self.assertAlmostEqual(sum(x["change"] for x in w["rows"]) + w["rest"], w["total"], places=4)
+            self.assertAlmostEqual(w["total"] + w["securities"], w["credit"], places=4)
+            self.assertAlmostEqual(sum(x["change"] for x in w["rows"][:3]), w["hf"], places=4)
+
+    def test_impulse(self):
+        c = B.lines(W, WED, B.parse_notes(NOTE))["CR"]
+        i = len(WED) - 1
+        want = 100 * (c.change(13) - c.change(13, i - 13)) / 7_500_000
+        self.assertAlmostEqual(D["impulse"]["value"], want, places=3)
+
+    def test_net_balance_has_no_percent(self):
+        m = {x["id"]: x for x in D["momentum"]}["ND"]
+        self.assertIsNone(m["g13"])
+        self.assertIsNotNone(m["pct13"])
+
+    def test_vote(self):
+        self.assertEqual((D["vote"], D["schema"]), (0, "us-bank-desk-v1"))
+
+
+class Calendar(unittest.TestCase):
+    def test_holiday_goes_to_thursday(self):
+        self.assertEqual(B.rule_release(date(2026, 6, 10)), date(2026, 6, 18))
+        self.assertEqual(B.rule_release(date(2026, 12, 9)), date(2026, 12, 18))
+
+    def test_official_date_wins(self):
+        rel = B.releases(date(2026, 12, 9), date(2026, 12, 26), lambda u: CAL)
+        self.assertEqual(rel[:2], [(date(2026, 12, 16), date(2026, 12, 28), True), (date(2026, 12, 23), date(2026, 12, 31), True)])
+
+    def test_without_calendar(self):
+        def dead(u):
+            raise B.DeskError("no answer")
+        rel = B.releases(date(2026, 12, 9), date(2026, 12, 26), dead)
+        self.assertEqual(rel[0], (date(2026, 12, 16), date(2026, 12, 24), False))
+
+    def test_freshness(self):
+        day = date(2026, 12, 28)
+        at = lambda *a: datetime(*a, tzinfo=timezone.utc)
+        self.assertEqual(B.freshness(day, at(2026, 12, 28, 21, 0))[0], "FRESH")
+        self.assertEqual(B.freshness(day, at(2026, 12, 28, 22, 0))[0], "DUE")
+        self.assertEqual(B.freshness(day, at(2026, 12, 30, 6, 0))[0], "LATE")
+
+
+class Protections(unittest.TestCase):
+    def fails(self, text, r=None, **k):
+        with self.assertRaises(B.DeskError) as e:
+            build(r, **k)
+        self.assertIn(text, str(e.exception))
+
+    def test_line_that_does_not_close(self):
+        r = copy.deepcopy(W)
+        r["BOS"][WED[300]] += 5
+        self.fails("disagree", r)
+
+    def test_series_of_another_week(self):
+        r = copy.deepcopy(W)
+        del r["CI"][WED[-1]]
+        self.fails("do not share", r)
+
+    def test_missing_wednesday(self):
+        for ks in (["CI"], list(B.S)):
+            r = copy.deepcopy(W)
+            for k in ks:
+                del r[k][WED[400]]
+            self.fails("missing Wednesday", r)
+
+    def test_impossible_dates(self):
+        for d in ("2026-12-10", "2026-12-23"):
+            r = copy.deepcopy(W)
+            r["CI"][d] = 1.0
+            self.fails("impossible date", r)
+
+    def test_older_source(self):
+        r = {k: {d: v for d, v in x.items() if d != WED[-1]} for k, x in W.items()}
+        self.fails("source is older", r, old=D)
+
+    def test_lost_values(self):
+        r = {k: ({d: v for d, v in x.items() if d != WED[0]} if k != "GDP" else x) for k, x in W.items()}
+        self.fails("disappeared", r, old=D)
+        d = build(r, old=D, accept="withdrawn by the Fed")
+        self.assertEqual(len(d["accepted_losses"]), len(B.S))
+
+    def test_lost_gdp(self):
+        r = copy.deepcopy(W)
+        del r["GDP"]["2020-01-01"]
+        self.fails("disappeared", r, old=D)
+
+    def test_revision_is_recorded(self):
+        r = copy.deepcopy(W)
+        for k in ("DE", "DES", "OD", "LI", "TA"):
+            r[k][WED[-3]] += 400.0
+        d = build(r, old=D)
+        self.assertEqual((d["revision_log"][0]["n"], d["revision_log"][0]["weeks"]), (5, 1))
+        self.assertEqual(build(r, old=d)["revision_log"], d["revision_log"])
+
+    def test_notices_page_down_keeps_the_last_copy(self):
+        later = NOW + timedelta(days=3)
+        for bad in (None, "<html>maintenance</html>"):
+            d = build(notes=bad, now=later, old=D)
+            self.assertEqual(d["notices"], D["notices"])
+            self.assertEqual(d["momentum"], D["momentum"])
+        self.fails("no earlier copy", notes=None)
+
+    def test_notices_page_with_fewer_weeks_is_not_used(self):
+        two = NOTE + page(("20240508", DCB + "divested $1 billion in assets."))
+        old = build(notes=two)
+        self.assertEqual(len(build(notes=NOTE, old=old)["notices"]["items"]), 2)
+
+    def test_old_notice_keeps_its_amounts_without_text(self):
+        d = build(notes=NOTE + page(("20160622", DCB + "acquired $10.5 billion in loans (consumer loans, credit cards and related plans) of nonbank institutions.")))
+        self.assertEqual((d["notices"]["items"][1]["text"], d["notices"]["items"][1]["items"]), ("", {"CO": 10500.0}))
+        self.assertNotEqual(d["notices"]["items"][0]["text"], "")
+
+    def test_file_is_untouched_when_it_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            f = os.path.join(t, "x.json")
+            run = lambda r: mock.patch.object(B, "load", lambda c: copy.deepcopy(r))
+            quiet = mock.patch("sys.stdout"), mock.patch("sys.stderr")
+            with quiet[0], quiet[1], mock.patch.object(B, "fetch_notes", lambda p: NOTE), mock.patch.object(B.U, "curl", lambda *a: CAL):
+                with run(W):
+                    self.assertEqual(B.main(["--out", f, "--now", NOW.isoformat()]), 0)
+                first = open(f, encoding="utf-8").read()
+                with run(W):                                         # nothing new: not even the time changes
+                    self.assertEqual(B.main(["--out", f, "--now", (NOW + timedelta(hours=2)).isoformat()]), 0)
+                self.assertEqual(open(f, encoding="utf-8").read(), first)
+                bad = copy.deepcopy(W)
+                bad["CI"][WED[5]] += 99
+                with run(bad):
+                    self.assertEqual(B.main(["--out", f, "--now", NOW.isoformat()]), 1)
+                self.assertEqual(open(f, encoding="utf-8").read(), first)
+            self.assertEqual(json.loads(first)["as_of"], WED[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

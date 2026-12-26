@@ -100,3 +100,29 @@ Fecha imposible, miércoles perdido, control que no cuadra, dato publicado que d
 - Las cifras históricas son las revisadas. El repaso histórico no es lo que se veía ese día.
 - Los bancos cambian de grupo por fusiones, y eso mueve depósitos entre grandes y pequeños sin que nadie haya sacado dinero.
 - Umbrales descriptivos. No se ha probado que anticipen nada, ni se afirma.
+
+## 12. Repaso histórico y lo que cambió después
+Hecho el 26-dic-2026, después de fijar los puntos 1 a 11. **Ningún estado, umbral ni ventana se cambió al ver el resultado.**
+
+558 semanas, del 6-abr-2016 al 9-dic-2026, con datos revisados:
+
+| | Resultado |
+|---|---|
+| Crédito | NORMAL 276 · FAST 144 · SLOW 105 · SHRINKING 33 |
+| Financiación | NORMAL 511 · WATCH 32 · PRESSURE 10 · FUNDING STRESS 2 · SEVERE STRESS 3 |
+| Puente exterior | LITTLE CHANGED 332 · DOLLARS IN 117 · DOLLARS OUT 109 |
+
+- **Marzo de 2023:** PRESSURE el día 8, SEVERE STRESS los días 15, 22 y 29. FUNDING STRESS el 5 de abril. El H.8 sale nueve días después del miércoles, así que nada de esto se sabía ese mismo día.
+- **Marzo de 2020:** PRESSURE, por más deuda en los dos grupos y sin caída de depósitos.
+- **22-jun-2022:** FUNDING STRESS en los grandes. No hubo crisis bancaria. Es un ejemplo de que «raro» no es «crisis».
+- **2008,** solo los medidores de financiación, sin avisos descontados: FUNDING STRESS el 3-oct-2007 y el 29-oct-2008; el resto del otoño de 2008, WATCH por más deuda en los grandes. Se queda corto en 2008: la tensión de entonces estaba fuera de los depósitos.
+
+Correcciones posteriores, sin efecto en ningún estado de ninguna semana (repaso idéntico):
+1. Los inmuebles comerciales y los bonos del Tesoro y agencias también llevan descontados los avisos. Al principio no.
+2. Los percentiles de todas las tablas se calculan sobre la variación en %. Antes las de 4 semanas usaban dólares y dos tablas daban cifras distintas. El neto con oficinas extranjeras sigue en dólares: es un saldo que puede ser negativo.
+3. Las partidas «memoranda» de los avisos no se suman: repiten importes. Corregido antes del repaso.
+4. Los activos totales se enseñan tal como se publican, con los saltos dentro, y así lo dice la página.
+
+## 13. Contraste con la Fed
+- 180 niveles de las cuatro últimas semanas, total y por grupo, contra las tablas oficiales del 18-dic-2026: ninguna diferencia.
+- La Fed publica su propio crecimiento trimestral corregido de saltos. Nueve líneas, seis trimestres: esta página se aparta 0.28 puntos de media, y 0.99 si no descontara los avisos. Peor caso 2.1 (deuda, 2025-T3). Ejemplo, préstamos a empresas en 2025-T3: Fed 8.7 %, esta página 9.0 %, sin descontar 1.3 %.

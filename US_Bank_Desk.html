@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>US Bank Credit &amp; Funding Desk — H.8</title>
+<meta name="description" content="Bank credit, who receives it, deposits and funding by type of bank. Context only, VOTE 0.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#090d13;--card:#111622;--line:#223047;--t1:#eaf0f8;--t2:#a9b8ca;--t3:#8495a9;--gold:#fdb813;
+--blue:#338ced;--orange:#e76624;--aqua:#00a888;--good:#0aac23;--warn:#fab219;--serious:#ec835a;--crit:#e5484d}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{font-family:'IBM Plex Sans Condensed',system-ui,sans-serif;font-size:18px;line-height:1.5;background:var(--bg);color:var(--t1)}
+.num,td.n,th.n{font-family:'JetBrains Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.wrap{max-width:1440px;margin:0 auto;padding:0 28px}
+header{padding:24px 0 16px}
+h1{font-size:32px;font-weight:700;letter-spacing:-.01em;line-height:1.15}h1 b{color:var(--gold)}
+.card p .num{white-space:nowrap}
+.meta{color:var(--t2);font-size:17px;margin-top:6px}.meta .num{color:var(--t1);font-size:16px}
+.pills{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.pill{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 12px;font-size:16px;color:var(--t2);text-decoration:none}
+.pill b{color:var(--t1);font-weight:600}.pill b.s1{color:var(--warn)}.pill b.s3{color:#ff7a7e}a.pill{color:var(--gold)}a.pill:hover{border-color:var(--gold)}
+nav{position:sticky;top:0;z-index:20;background:#090d13;border-block:1px solid var(--line)}
+nav .wrap{display:flex;gap:4px;overflow-x:auto}
+nav a{color:var(--t2);text-decoration:none;font-weight:600;font-size:15.5px;padding:13px 9px;white-space:nowrap}nav a:hover{color:var(--gold)}
+section{padding:34px 0 6px}
+h2{font-size:25px;font-weight:700;line-height:1.2}h2 i{font-style:normal;color:var(--gold);margin-right:10px}
+.lead{color:var(--t2);max-width:88ch;margin:6px 0 16px}
+.g{display:grid;gap:16px}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;min-width:0}
+.card h3{font-size:19px;font-weight:600;line-height:1.3}.card .sub{color:var(--t3);font-size:15.5px;margin-top:2px}
+.q{color:var(--t2);font-size:17px;font-weight:500}.a{font-size:27px;font-weight:700;line-height:1.2;margin:6px 0 8px}
+.big{font-size:30px;font-weight:600;margin-top:6px;line-height:1.2}
+.card p{color:var(--t2);font-size:17px}.card p b{color:var(--t1);font-weight:600}
+.chip{display:inline-block;border-radius:6px;padding:2px 9px;font-size:15px;font-weight:700;letter-spacing:.02em;white-space:nowrap;border:1px solid currentColor}
+.s0{color:#43c956}.s1{color:var(--warn)}.s2{color:var(--serious)}.s3{color:#ff7a7e}.sx{color:var(--t2)}
+.est{font-size:13px;font-weight:700;color:var(--gold);border:1px solid var(--gold);border-radius:4px;padding:0 5px;margin-left:6px;vertical-align:2px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:16.5px}
+th{color:var(--t2);font-weight:600;text-align:left;font-size:15.5px;border-bottom:1px solid var(--line);padding:9px 16px 9px 0;vertical-align:bottom}
+td{border-bottom:1px solid #182234;padding:9px 16px 9px 0}td.n,th.n{text-align:right;white-space:nowrap;font-size:15.5px}th.n{font-family:inherit}
+#hist th,#hist td{padding-right:9px}#hist th.n{white-space:normal}#hist td:first-child{white-space:nowrap}#hist td.n{font-size:14.5px}
+tr.sum td{font-weight:700;border-top:2px solid var(--line)}
+.btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 14px;color:var(--t2);font-size:16px}
+button{font:600 16px 'IBM Plex Sans Condensed',system-ui,sans-serif;background:var(--card);color:var(--t2);border:1px solid var(--line);border-radius:8px;padding:7px 14px;cursor:pointer}
+button[aria-pressed=true]{color:#0b0f16;background:var(--gold);border-color:var(--gold)}button:hover{border-color:var(--gold)}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.chart{position:relative;margin-top:10px}.chart svg{display:block;width:100%;overflow:visible}
+.chart text{fill:var(--t2);font-size:14.5px;font-family:'IBM Plex Sans Condensed',system-ui,sans-serif}
+.tip{position:absolute;pointer-events:none;background:#05080d;border:1px solid var(--line);border-radius:8px;padding:8px 11px;font-size:15.5px;line-height:1.45;white-space:nowrap;z-index:5;display:none}
+.tip b{font-family:'JetBrains Mono',monospace;font-weight:600}
+.key{display:flex;gap:18px;flex-wrap:wrap;font-size:16px;color:var(--t2);margin-top:8px}.key i,.tip i{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:7px;vertical-align:4px}
+.bar{display:grid;grid-template-columns:minmax(150px,230px) 1fr 100px;gap:12px;align-items:center;padding:5px 0;font-size:17px}
+.track{position:relative;height:22px}.track::before{content:"";position:absolute;left:50%;top:-5px;bottom:-5px;width:1px;background:#3a4a63}
+.fill{position:absolute;top:1px;bottom:1px}.pos .fill{left:50%;background:var(--blue);border-radius:0 4px 4px 0}.neg .fill{right:50%;background:var(--orange);border-radius:4px 0 0 4px}
+.bar .num{text-align:right;font-size:16px}.bar.sum{border-top:2px solid var(--line);margin-top:8px;padding-top:12px;font-weight:700}
+.strip{display:flex;height:34px;gap:0;border-radius:5px;overflow:hidden;margin-top:10px}.strip span{flex:1}
+.note{color:var(--t3);font-size:16px;margin-top:10px;max-width:100ch}
+.hit{color:var(--t1)}.miss{color:var(--t3)}ul.cond{list-style:none;margin:8px 0}ul.cond li{padding:3px 0;font-size:17px}
+#fail{display:none;background:#3a1215;border:1px solid var(--crit);border-radius:10px;padding:16px 20px;margin:20px 0;font-weight:600}
+footer{color:var(--t3);font-size:15.5px;padding:30px 0 50px}
+@media(max-width:1100px){.g4,.g3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.wrap{padding:0 16px}.g2,.g3,.g4{grid-template-columns:minmax(0,1fr)}h1{font-size:27px}th,td{padding-right:8px}td.n{font-size:14.5px}td.n:last-child,th.n:last-child{padding-right:0}.bar{grid-template-columns:118px 1fr 78px;gap:8px;font-size:16px}.a{font-size:25px}}
+.neu{color:#7db8f5}.org{color:#f0935e}.up{color:var(--t1)}details p{margin-top:8px}.fed{font-size:16px;color:var(--t2);max-width:none}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="wrap"><header>
+<h1><b>US Bank</b> Credit &amp; Funding Desk — H.8</h1>
+<div class="meta"><span id="clock" class="num"></span> · Next H.8: <span id="next" class="num">—</span></div>
+<div class="pills"><span class="pill" id="asof">Loading…</span><span class="pill" id="health"></span><span class="pill"><b>VOTE 0</b> · context only, no dollar direction</span><a class="pill" href="/panel_1_h41_liquidity">USD Liquidity Desk →</a></div>
+</header></div>
+<nav aria-label="Sections"><div class="wrap"><a href="#s1">01 Answers</a><a href="#s2">02 Who gets the credit</a><a href="#s3">03 Deposits &amp; funding</a><a href="#s4">04 Loans vs deposits</a><a href="#s5">05 Dollars from abroad</a><a href="#s6">06 Fed notices</a><a href="#s7">07 Momentum</a><a href="#s8">08 Main lines</a><a href="#s9">09 Scenarios</a><a href="#s10">10 History</a><a href="#s11">11 Data &amp; rules</a></div></nav>
+<main class="wrap"><div id="fail" role="alert"></div><div id="body" hidden>
+<section id="s1"><h2><i>01</i>The four answers</h2><p class="lead" id="headline" style="color:var(--t1);font-size:20px"></p><div class="card" id="latebox" hidden style="border-color:var(--crit);margin-bottom:16px"><p><b>The H.8 is late.</b> The numbers below are the last ones published. No state is given until the new release arrives.</p></div><div class="g g4" id="answers"></div>
+<div class="card" style="margin-top:16px"><h3>What stands out</h3><div class="sub">Lines whose 4- or 13-week change is in the top or bottom 5% of their previous three years</div><div id="outliers" style="margin-top:8px"></div></div></section>
+<section id="s2"><h2><i>02</i>Who gets the new credit</h2><p class="lead">When a bank lends, it creates a deposit: credit is how banks create money. It adds an asset and a debt at the same time, so it adds no net financial assets to the private sector. This shows who receives the loan, not what it is spent on.</p>
+<div class="btns" id="whoBtns" role="group" aria-label="Period"></div><div class="g g2"><div class="card" id="who"></div><div class="card"><h3>Growth over 13 weeks</h3><div class="sub">% change, without the jumps the Fed reports <span class="est">EST</span></div><div class="btns rng" style="margin:10px 0 0"></div><div id="c_growth"></div></div></div>
+<div class="g g3" id="dest" style="margin-top:16px"></div></section>
+<section id="s3"><h2><i>03</i>Deposits and funding by type of bank</h2><p class="lead">The total hides the moves between banks. Stress needs two things in the same group: deposits leave, and the group borrows more to replace them.</p>
+<div class="g g2"><div class="card" id="fund"></div><div class="card"><h3>State, last 260 weeks</h3><div class="sub">Each week judged only against the weeks before it, with revised data</div><div id="strip"></div></div></div>
+<div class="card scroll" style="margin-top:16px"><table id="gauges"></table><p class="note">The 4-week change against the deposits of that group. To count, it must be big enough (0.5%) and also rare: in the worst 5% of its previous three years. In the worst 1% it is EXTREME.</p></div>
+<div class="card scroll" style="margin-top:16px"><h3>The three groups</h3><div class="sub">$ billions. Large: the 25 biggest US banks. Small: all the other US banks. Foreign: branches and agencies in the US</div><table id="groups" style="margin-top:8px"></table><p class="note">Mergers move banks from one group to another. That shifts deposits without anyone taking money out.</p></div>
+<div class="btns rng" style="margin-top:16px"></div>
+<div class="g g2"><div class="card"><h3>Deposits: large and small US banks</h3><div class="sub">4-week change, %. Lines that split apart show money moving between them</div><div id="c_dep"></div></div>
+<div class="card"><h3>Borrowings: large and small US banks</h3><div class="sub">Wednesday level, $ billions</div><div id="c_bor"></div></div></div></section>
+<section id="s4"><h2><i>04</i>Loans against deposits and debt</h2><p class="lead">Which side of the balance sheet moves faster. Deposits are not the raw material of loans, so a high ratio is not a limit. It tells how the banks fund themselves.</p>
+<div class="g g2"><div class="card scroll"><h3>Growth gaps</h3><div class="sub">Difference between two growth rates, percentage points</div><table id="gaps" style="margin-top:8px"></table></div><div class="card scroll"><h3>Ratios</h3><div class="sub">%, Wednesday level</div><table id="ratios" style="margin-top:8px"></table></div></div>
+<div class="btns rng" style="margin-top:16px"></div>
+<div class="card"><h3>Credit impulse <span class="est">EST</span></h3><div class="sub" id="impsub"></div><div id="c_imp"></div></div></section>
+<section id="s5"><h2><i>05</i>Dollars from abroad</h2><p class="lead">What the offices in the US owe to their own offices abroad, net. If it rises, the group is bringing dollars into the US. If it falls, it is sending them out. It is money inside each bank, not the whole offshore dollar market. Its price is read in XCCY.</p>
+<div class="g g2"><div class="card" id="bridge"></div><div class="card"><div class="btns rng" style="margin:0 0 6px"></div><h3>Net due to related foreign offices</h3><div class="sub">Wednesday level, $ billions. Below zero: the US offices are lending to the offices abroad</div><div id="c_net"></div></div></div></section>
+<section id="s6"><h2><i>06</i>Fed notices</h2><p class="lead">The Fed says when a bank sells or buys a portfolio outside the banking system, or when loans change category. Those jumps are not credit. This page takes them out of every change and marks the result EST. The level is always the published one.</p><div id="notices"></div></section>
+<section id="s7"><h2><i>07</i>Momentum</h2><p class="lead">$ billions, without the reported jumps, except total assets. Acceleration is the 4-week change minus the 4-week change before it. Percentile 60 means higher than 60% of the previous three years. Streak counts weeks in a row in the same direction.</p><div class="card scroll"><table id="mom"></table></div></section>
+<section id="s8"><h2><i>08</i>Main lines of the balance sheet</h2><p class="lead">Published levels, with every jump inside.</p><div class="btns rng"></div><div class="g g2" id="bs"></div></section>
+<section id="s9"><h2><i>09</i>Desk scenarios</h2><p class="lead">The page checks only what it measures. It does not receive the state of the suite, so nothing is confirmed until you look there. If they disagree, the G8 suite decides. None of this is a signal.</p><div class="g g2" id="scen"></div></section>
+<section id="s10"><h2><i>10</i>Weekly history</h2><p class="lead">Published Wednesday levels, $ billions. The changes are also as published. A week with a Fed notice carries an N: part of its change is not real.</p><div class="btns"><button id="more">Show all weeks</button><button id="csv">Download CSV</button></div><div class="card scroll"><table id="hist"></table></div></section>
+<section id="s11"><h2><i>11</i>Data and rules</h2><p class="lead">FRESH: the latest value that should exist. DUE: publication time has passed and it is not here yet. LATE: more than one business day behind.</p>
+<div class="card scroll"><table id="stat"></table></div>
+<div class="card scroll" style="margin-top:16px"><h3>Independent checks</h3><div class="sub">Each line against other lines the Fed publishes. If one fails, the file is not published</div><table id="checks" style="margin-top:8px"></table></div>
+<div class="g g2" style="margin-top:16px"><div class="card"><h3>Rules</h3><p style="margin-top:6px"><b>Credit</b>, 13-week growth of bank credit: SHRINKING below zero · SLOW under percentile 20 · NORMAL 20 to 80 · FAST above 80.</p>
+<p style="margin-top:8px"><b>Funding</b>, 4 weeks, large and small US banks: NORMAL none · WATCH one gauge · PRESSURE two or more, never both in the same group · FUNDING STRESS both in the same group · SEVERE STRESS both EXTREME (99th percentile) in the same group.</p>
+<p style="margin-top:8px"><b>Dollars from abroad</b>, 4 weeks: DOLLARS IN a rise at percentile 80 or more · DOLLARS OUT a fall at percentile 20 or less · LITTLE CHANGED the rest.</p>
+<p style="margin-top:8px">Severe means rare against its own three years. It does not say that a bank will fail. The risk regime belongs to RISK-G8. These thresholds describe. Nobody has proved that they predict.</p></div>
+<div class="card"><h3>Revisions seen</h3><div id="rev"></div></div></div></section>
+</div>
+<footer id="foot"></footer></main>
+<script src="bank_desk.js"></script>
+</body></html>
