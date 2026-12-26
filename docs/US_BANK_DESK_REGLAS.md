@@ -1,4 +1,4 @@
-# US Bank Credit & Funding Desk (H.8) · Reglas v1.0
+# US Bank Credit & Funding Desk (H.8) · Reglas v1.1
 
 Página de contexto: **VOTE 0**. Reglas escritas el 26-dic-2026, **antes** de pasar el histórico por ellas.
 
@@ -7,8 +7,8 @@ Página de contexto: **VOTE 0**. Reglas escritas el 26-dic-2026, **antes** de pa
 ## 1. Qué responde
 1. ¿Crece el crédito bancario?
 2. ¿A quién se presta?
-3. ¿Se mueve el dinero entre bancos, y alguno tiene que pedir prestado para taparlo?
-4. ¿Entran o salen dólares por las oficinas extranjeras de los bancos?
+3. ¿Hay presión en la financiación de algún grupo de bancos?
+4. ¿Sube o baja lo que deben, en neto, a sus oficinas de fuera?
 
 Nunca da dirección del dólar. Si la página y la suite G8 no coinciden, manda la suite.
 
@@ -21,7 +21,8 @@ Nunca da dirección del dólar. Si la página y la suite G8 no coinciden, manda 
 H.8 de la Reserva Federal vía FRED. Semanal, nivel del miércoles, ajustado de estacionalidad. PIB nominal de la BEA solo para el impulso de crédito.
 - Tres grupos: bancos grandes (los 25 mayores del país), bancos pequeños (el resto de los nacionales) y extranjeros (sucursales y agencias en Estados Unidos).
 - Todas las series deben compartir el último miércoles. Si no, no se publica y se espera.
-- Ningún miércoles puede faltar desde el 7-ene-2015.
+- Ningún miércoles puede faltar desde el 7-ene-2015. El primer archivo tiene que empezar ese día.
+- Una semana no se acepta antes de su fecha y hora oficial de salida.
 
 ### Controles
 Cada línea contra otra línea publicada, todas las semanas, tolerancia 2 millones: crédito = préstamos + valores; préstamos = empresas + inmobiliario + consumo + resto; depósitos = a plazo grandes + otros; pasivos = depósitos + deuda + neto con oficinas extranjeras + otros; activos = pasivos + residual; y grandes + pequeños + extranjeros = total en depósitos, préstamos, valores, efectivo, deuda, neto con oficinas y depósitos a plazo grandes. Si uno falla, no se publica.
@@ -34,6 +35,7 @@ La Fed avisa cuando un banco compra o vende carteras a entidades que no son banc
 - Un aviso que el motor no sabe leer se enseña con **NOT DISCOUNTED** y no se resta nada.
 - Los avisos no dicen si afectan a bancos grandes o pequeños. Los medidores por grupo no se corrigen: si hay un aviso con depósitos o deuda en la ventana, se dice al lado.
 - Si la página de avisos no responde, se conservan los ya leídos con la fecha de la última lectura.
+- Cada aviso ya usado se vigila uno a uno: fecha, grupo, líneas, importes y huella del texto. Un aviso nuevo entra solo. Una corrección de importes de la Fed entra sola y queda anotada. Si un aviso desaparece, deja de poder leerse o cambia de líneas, esa fecha conserva la copia anterior y la página pone **UNDER REVIEW** hasta que alguien acepte el cambio con un motivo.
 
 ## 5. Crédito
 Variación de 13 semanas del crédito bancario, en % del nivel de partida y sin saltos.
@@ -47,9 +49,9 @@ Variación de 13 semanas del crédito bancario, en % del nivel de partida y sin 
 
 El percentil compara con las 156 semanas anteriores, sin incluir la actual; los empates cuentan la mitad. «Percentil 60» significa «más alto que el 60 % de esas semanas».
 
-**A quién se presta:** reparto de la variación de 13 semanas de los préstamos entre empresas, inmobiliario, consumo, financieras no bancarias y resto. «Hogares y empresas» son los tres primeros. Es a quién va el préstamo, no en qué se gasta.
+**A quién se presta:** reparto de la variación de 13 semanas de los préstamos entre empresas, inmobiliario, consumo, financieras no bancarias y resto. «Hogares y empresas» son los tres primeros. Son saldos: préstamos nuevos menos devoluciones, ventas y fallidos. No dicen en qué se gasta el dinero. Si el total baja, la página pone **NET LOAN CONTRACTION** y enseña qué sectores suben y cuáles bajan. El reparto en % solo se da si todos los sectores van en la misma dirección; la contribución en puntos se da siempre.
 
-**Impulso de crédito (EST):** (variación de 13 semanas − la de las 13 anteriores) dividida por el PIB de un trimestre. Positivo: el crédito acelera.
+**Impulso de crédito (EST):** (variación de 13 semanas − la de las 13 anteriores) dividida por el PIB de un trimestre. Positivo: el crédito acelera. Si el PIB llega tarde según su calendario, el impulso no se calcula; el resto de la página sigue.
 
 ## 6. Financiación de los bancos
 Dos medidores por grupo, solo grandes y pequeños nacionales, a 4 semanas:
@@ -76,7 +78,7 @@ Mide si es raro frente a su historia. No dice si un banco va a quebrar. El régi
 «Net due to related foreign offices»: lo que las oficinas en Estados Unidos deben a sus propias oficinas de fuera, neto. Variación de 4 semanas del total:
 - **DOLLARS IN:** sube y está en el percentil 80 o más. **DOLLARS OUT:** baja y está en el percentil 20 o menos. **LITTLE CHANGED:** el resto.
 
-Es dinero dentro del mismo grupo bancario. No mide todo el mercado de dólares fuera de Estados Unidos, y no dice por qué se mueve. El precio de esos dólares se lee en XCCY.
+DOLLARS IN y DOLLARS OUT son nombres cortos. Es un saldo neto, no un flujo medido: puede subir porque las oficinas de fuera financian más o porque las de Estados Unidos les prestan menos. Es dinero dentro del mismo grupo bancario. No mide todo el mercado de dólares fuera de Estados Unidos, y no dice por qué se mueve. El precio de esos dólares se lee en XCCY.
 
 ## 8. Escenarios
 Cuatro. Cada uno tiene **una** condición que lo define; sin ella está NOT ACTIVE. Con todas, OBSERVED HERE; con parte, PARTIAL MATCH. Siempre piden confirmación en la suite.
@@ -84,14 +86,14 @@ Cuatro. Cada uno tiene **una** condición que lo define; sin ella está NOT ACTI
 | | Define | Acompaña | Confirmar en |
 |---|---|---|---|
 | A · El crédito llega a hogares y empresas | hogares y empresas reciben al menos la mitad del aumento de préstamos en 13 semanas | crédito NORMAL o FAST; suben los préstamos a empresas | POL, IYDT-2Y |
-| B · Los bancos dejan de prestar | los préstamos bajan en 13 semanas | bajan los préstamos a empresas; suben valores o efectivo | RISK-G8, CRD, Curve |
-| C · Sale dinero de los bancos pequeños | su caída de depósitos es UNUSUAL o EXTREME | suben los depósitos de los grandes; sube la deuda de los pequeños | BANKS, RISK-G8 |
-| D · Los bancos traen dólares de fuera | DOLLARS IN | sube el efectivo de los extranjeros; suben sus préstamos a financieras o sus valores | XCCY |
+| B · Contracción neta de préstamos | los préstamos bajan en 13 semanas | bajan los préstamos a empresas; suben valores o efectivo | RISK-G8, CRD, Curve |
+| C · Los bancos pequeños pierden depósitos | su caída de depósitos es UNUSUAL o EXTREME | suben los depósitos de los grandes; sube la deuda de los pequeños | BANKS, RISK-G8 |
+| D · Más financiación de las oficinas de fuera | DOLLARS IN | sube el efectivo de los extranjeros; suben sus préstamos a financieras no bancarias o sus valores | XCCY |
 
 En A, si los préstamos no suben, la condición no se cumple.
 
 ## 9. Vigencia
-El H.8 sale el viernes de la semana siguiente a las 16:15 de Nueva York. Si el viernes es festivo, el jueves. Si el calendario oficial de FRED da otra fecha, vale esa. FRESH: es el último que debería existir. DUE: ya pasó la hora. LATE: pasó un día hábil más. Con LATE no hay estados: la página pone INCOMPLETE. La página lo recalcula cada minuto.
+El H.8 sale el viernes de la semana siguiente a las 16:15 de Nueva York. Si el viernes es festivo, el jueves. Si el calendario oficial de FRED da otra fecha, vale esa. FRESH: es el último que debería existir. DUE: ya pasó la hora, con 15 minutos de margen para que FRED cargue el dato. LATE: pasó un día hábil más. Con LATE no hay estados: la página pone INCOMPLETE. La página lo recalcula cada minuto.
 
 ## 10. Protecciones
 Fecha imposible, miércoles perdido, control que no cuadra, dato publicado que desaparece o fuente más vieja que lo publicado: no se escribe y se conserva el archivo anterior. Las revisiones se anotan. El H.8 revisa semanas anteriores en casi cada entrega: es normal.
@@ -126,3 +128,20 @@ Correcciones posteriores, sin efecto en ningún estado de ninguna semana (repaso
 ## 13. Contraste con la Fed
 - 180 niveles de las cuatro últimas semanas, total y por grupo, contra las tablas oficiales del 18-dic-2026: ninguna diferencia.
 - La Fed publica su propio crecimiento trimestral corregido de saltos. Nueve líneas, seis trimestres: esta página se aparta 0.28 puntos de media, y 0.99 si no descontara los avisos. Peor caso 2.1 (deuda, 2025-T3). Ejemplo, préstamos a empresas en 2025-T3: Fed 8.7 %, esta página 9.0 %, sin descontar 1.3 %.
+
+## 14. Cambios de la v1.1 (26-dic-2026, tras la auditoría de Astra)
+Crédito, financiación y puente exterior: **idénticos en las 558 semanas**. Ningún umbral ni ventana ha cambiado.
+
+| | Qué estaba mal en la v1.0 | Efecto en la historia |
+|---|---|---|
+| B1 | El escenario D miraba todos los préstamos de los extranjeros y no solo los que hacen a financieras no bancarias, como decía la regla | 14 semanas: 9 dejan de estar en OBSERVED HERE y 5 pasan a estarlo. De 85 a 81, sobre 117 semanas con DOLLARS IN |
+| B2 | Con los préstamos a la baja en total, la tarjeta decía que nadie recibía préstamos | 44 semanas de bajada; en 41 había algún sector que subía |
+| B3 | Podía desaparecer uno de dos avisos de la misma fecha sin que el motor lo notara | Ninguno |
+| M2 | El primer archivo podía empezar tarde | Ninguno |
+| M3 | Aceptaba una semana antes de su salida oficial | Ninguno |
+| M4 | El impulso de crédito podía usar un PIB muy viejo | 11 semanas sin impulso, las de los cierres del Gobierno de 2019 y de 2025-26, en que el PIB salió tarde |
+| M5 | Un crecimiento de cero se describía como crecimiento normal | Ninguno. Solo cambia la frase; el estado se calcula igual |
+
+- Textos: fuera las causas que el H.8 no puede probar (depósitos que «van» a otro banco, bancos que «dejan de prestar», dólares que «entran»).
+- Nuevo: tabla de quién aumenta la deuda, por grupo, que cuadra con el total; préstamos a financieras por grupo; contribución de cada sector en puntos.
+- Pruebas: 58 del motor y 17 de la página. Las 55 de la v1.0 siguen iguales.

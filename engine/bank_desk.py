@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""US Bank Credit & Funding Desk (H.8) engine v1.0.
+"""US Bank Credit & Funding Desk (H.8) engine v1.1.
 
 Rules: docs/US_BANK_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
 
@@ -11,6 +11,7 @@ Nothing is written if a source is missing, a date is lost or the balance sheet d
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -23,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import usd_desk as U  # noqa: E402  calendar, CSV, GDP dates, percentiles and loss control, already audited
 from usd_desk import DeskError, ISO, NY, UTC, add_bd, at_ny, is_bd, pct_rank  # noqa: E402
 
-VERSION = "1.0"
+VERSION = "1.1"
 SCHEMA = "us-bank-desk-v1"
 START = "2015-01-07"
 NOTES_URL = "https://www.federalreserve.gov/releases/h8/h8notes.htm"
@@ -176,10 +177,42 @@ def parse_notes(page, since=START):
                 items = read_paragraph(p)
             except ValueError:
                 items = None
-            out.append({"date": iso, "who": who, "text": p, "items": items})
+            out.append({"date": iso, "who": who, "id": hashlib.sha256(same[1].encode()).hexdigest()[:12], "text": p, "items": items})
     if not out:
         raise DeskError("the page of notices has no notices")
     return sorted(out, key=lambda x: x["date"], reverse=True)
+
+
+def merge_notices(prev, new):
+    """(notices to use, dates under review, corrections). A notice already published never goes away on its own.
+
+    New notices enter. The same notice with other amounts is an official correction: it enters and is recorded.
+    If one is missing, unreadable now or about other lines, that date keeps the published copy until somebody accepts the change.
+    """
+    use, review, fixed = [], [], []
+    for d in sorted({n["date"] for n in prev + new}, reverse=True):
+        was, now, lost, here = [n for n in prev if n["date"] == d], [n for n in new if n["date"] == d], [], []
+        left = list(now)
+        for same in (lambda a, b: a["id"] == b["id"] and (a["items"] is None or b["items"] is not None),
+                     lambda a, b: a["who"] == b["who"] and a["items"] == b["items"],
+                     lambda a, b: a["who"] == b["who"] and b["items"] is not None and (a["items"] is None or set(a["items"]) == set(b["items"]))):
+            lost = []
+            for a in was:
+                b = next((x for x in left if same(a, x)), None)
+                if b is None:
+                    lost.append(a)
+                    continue
+                left.remove(b)
+                if a["items"] != b["items"]:
+                    here.append({"date": d, "old": a["items"], "new": b["items"]})
+            was = lost
+        if lost:
+            review.append({"date": d, "lost": len(lost)})
+            use += [n for n in prev if n["date"] == d]
+        else:
+            use += now
+            fixed += here
+    return use, review, fixed
 
 
 # what each line of the page takes from the notices. RR homes, OS other securities; LX and SX: loans and securities with no detail
@@ -230,8 +263,6 @@ def wednesdays(r):
     if len(last) != 1:
         raise DeskError("H.8 series do not share the last Wednesday: %s" % sorted(last))
     wed = sorted(set.intersection(*[set(r[k]) for k in S]))
-    if wed[0] != START and len(wed) < 220:
-        raise DeskError("H.8 history is too short")
     if any(date.fromisoformat(b) - date.fromisoformat(a) != timedelta(7) for a, b in zip(wed, wed[1:])) \
             or any(len(r[k]) != len(wed) for k in S):
         raise DeskError("missing Wednesday in the H.8 history")
@@ -419,21 +450,34 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     if old and old.get("as_of", "") > as_of:
         raise DeskError("source is older (%s) than the published file (%s)" % (as_of, old["as_of"]))
     today = now.astimezone(NY).date()
+    (_, out_on, _), *rel = releases(date.fromisoformat(as_of) - timedelta(7), today, cal_fetcher)
+    if now < at_ny(out_on, 16, 15):
+        raise DeskError("the week of %s is not released until %s 16:15 New York" % (as_of, out_on))
     gone = U.lost(old, r, now)
     if gone and not accept:
         raise DeskError("published values have disappeared (%d): %s" % (len(gone), ", ".join("%s %s" % (x["series"], x["date"]) for x in gone[:6])))
+    if not old and wed[0] != START:                                # later runs are covered by the loss control above
+        raise DeskError("the history does not start on %s" % START)
 
     prev = (old or {}).get("notices", {})
     try:
         notes, read_at = parse_notes(page) if page else None, now.astimezone(UTC).strftime(ISO)
     except (DeskError, ValueError):
         notes = None
-    if notes and prev and len({n["date"] for n in notes}) < len({n["date"] for n in prev["items"]}):
-        notes = None                                               # a page with fewer weeks than before is not a good reading
+    review, notice_log = prev.get("review", []), prev.get("log", [])
     if not notes:
         if not prev:
             raise DeskError("the Fed's notices cannot be read and there is no earlier copy")
         notes, read_at = prev["items"], prev["read_at"]
+    elif prev:
+        merged, review, fixed = merge_notices(prev["items"], notes)
+        if accept:
+            fixed += [{"date": x["date"], "old": [n["items"] for n in prev["items"] if n["date"] == x["date"]],
+                       "new": [n["items"] for n in notes if n["date"] == x["date"]], "reason": accept} for x in review]
+            review = []
+        else:
+            notes = merged
+        notice_log = [{"seen": today.isoformat(), **x} for x in fixed] + notice_log
 
     ln = lines(r, wed, notes)
     i = len(wed) - 1
@@ -451,7 +495,7 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
         tot = ln["LL"].change(n)
         rows = [{"key": k, "name": nm, "change": ln[k].change(n), "jump": ln[k].jumped(n)} for k, nm in dest]
         rest = tot - sum(x["change"] for x in rows)
-        who[str(n)] = {"from": wed[-1 - n], "to": as_of, "total": tot, "jump": sum(abs(x["jump"]) for x in rows), "rows": rows,
+        who[str(n)] = {"from": wed[-1 - n], "to": as_of, "total": tot, "base": ln["LL"].raw[-1 - n], "jump": sum(abs(x["jump"]) for x in rows), "rows": rows,
                        "hf": ln["HF"].change(n), "securities": ln["SEC"].change(n), "credit": ln["CR"].change(n), "rest": rest}
 
     # credit impulse, in % of one quarter of GDP. A quarter counts from the day it was first published
@@ -460,8 +504,12 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
         if q not in U.FIRST_GDP and q not in gdp_new:
             gdp_new[q] = today.isoformat()
 
+    gdp_late = {q: U.freshness("Q", date.fromisoformat(q), now, None)[2] for q in r[GDP]}
+
     def gdp_at(d):
-        return max((q for q in r[GDP] if U.FIRST_GDP.get(q, gdp_new.get(q)) <= d), default=None)
+        """Latest quarter known that day. None if the next one was already late: no impulse with an old GDP."""
+        q = max((q for q in r[GDP] if U.FIRST_GDP.get(q, gdp_new.get(q)) <= d), default=None)
+        return q if q and at_ny(date.fromisoformat(d), 23, 59) <= gdp_late[q] else None
 
     impulse = [None] * len(wed)
     for j in range(26, len(wed)):
@@ -487,7 +535,7 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     group = []
     for g, name in GROUPS:
         row = {"key": g, "name": name, "cols": {}}
-        for k in ("DE", "LT", "BO", "CA", "LL", "SEC", "ND"):
+        for k in ("DE", "LT", "BO", "CA", "LL", "NF", "SEC", "ND"):
             x = ln[k + g]
             move = lambda n: (lambda j: x.growth(n, j)) if k != "ND" else (lambda j: x.change(n, j))
             row["cols"][k] = {"level": x.raw[-1], "d1": x.change(1), "d4": x.change(4), "d13": x.change(13), "d52": x.change(52),
@@ -495,7 +543,6 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
                               "j4": x.jumped(4), "j13": x.jumped(13), "j52": x.jumped(52)}
         group.append(row)
 
-    rel = releases(date.fromisoformat(as_of), today, cal_fetcher)
     st, due, late = freshness(rel[0][1], now)
     stat = [{"id": k, "code": S[k][0], "name": S[k][1], "freq": "H8", "source": "H.8", **U.received("H8", r[k]),
              "value": r[k][as_of], "due": due.strftime(ISO), "late": late.strftime(ISO), "est": not rel[0][2]} for k in S]
@@ -527,7 +574,7 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
         "credit": credit, "funding": {"state": funding, "gauges": gauges, "notices": near}, "bridge": bridge, "who": who, "momentum": mom,
         "groups": group, "ratios": ratios, "gaps": gaps,
         "impulse": {"value": impulse[-1], "prev": impulse[-14], "gdp_quarter": gdp_at(as_of)}, "gdp_first": gdp_new,
-        "notices": {"read_at": read_at, "items": [n if n["date"] >= keep else {**n, "text": ""} for n in notes]},
+        "notices": {"read_at": read_at, "review": review, "log": notice_log, "items": [n if n["date"] >= keep else {**n, "text": ""} for n in notes]},
         "history": hist, "checks": chk, "status": stat, "revision_log": log,
         "accepted_losses": [{**x, "seen": today.isoformat(), "reason": accept} for x in gone] + (old or {}).get("accepted_losses", []),
         "weekly": {"dates": wed, "cols": col}, "growth": growth,
@@ -550,7 +597,7 @@ def substance(doc):
     if not doc:
         return doc
     d = {k: v for k, v in doc.items() if k != "generated_at"}
-    d["notices"] = d["notices"]["items"]
+    d["notices"] = {k: v for k, v in d["notices"].items() if k != "read_at"}
     return d
 
 

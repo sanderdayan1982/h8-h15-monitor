@@ -60,6 +60,53 @@ test("a scenario needs the condition that defines it", () => {
   assert.notEqual(by(f).C.status, "NOT ACTIVE");
   assert.equal(by(f, Object.assign({}, R, { bridge: "DOLLARS IN" })).D.here[0][1], true);
 });
+test("Astra B1: scenario D looks at loans to nonbank financials, not at all loans", () => {
+  const f = copy(), R = Object.assign({}, P.reading(f, T0), { credit: "NORMAL", funding: "NORMAL", bridge: "DOLLARS IN" });
+  const u = f.groups.find((g) => g.key === "F").cols;
+  const s = (nf, ll, sec) => { u.CA.d4 = 1; u.NF.d4 = nf; u.LL.d4 = ll; u.SEC.d4 = sec; return P.conditions(f, R)[3].status; };
+  assert.equal(s(2529, -4785, -3239), "OBSERVED HERE");   // 22 Jul 2026
+  assert.equal(s(-3687, 17675, -9170), "PARTIAL MATCH");  // 25 Jan 2023
+  assert.equal(s(-1, -1, 1), "OBSERVED HERE");
+});
+test("Astra B2: when loans fall in total, the sectors that grow are named", () => {
+  const f = copy(), w = f.who["13"], R = Object.assign({}, P.reading(f, T0), { credit: "NORMAL" });
+  const v = { CI: 65628, RE: 1928, CO: -79265, NF: -59313, OT: -35306 };   // 1 Jul 2020
+  w.rows.forEach((r) => { r.change = v[r.key]; }); w.total = -106328; w.hf = -11709;
+  assert.deepEqual(P.risers(w).map((r) => r.key), ["CI", "RE"]);
+  assert.deepEqual(P.fallers(w).map((r) => r.key), ["CO", "NF", "OT"]);
+  assert.match(P.headline(f, R), /Loans fell in total; the largest rise was in businesses\./);
+  assert.equal(P.shares(w), false);
+  assert.doesNotMatch(code, /Nobody|stop lending/);
+  w.rows.forEach((r) => { r.change = -1; });
+  assert.match(P.headline(f, R), /Loans fell in total, in every sector\./);
+});
+test("a share of the total is given only when every sector moves the same way", () => {
+  const w = copy().who["13"];
+  w.rows.forEach((r) => { r.change = 10; }); w.total = 50;
+  assert.equal(P.shares(w), true);
+  w.rows[0].change = -5; w.total = 35;
+  assert.equal(P.shares(w), false);
+});
+test("Astra M5: growth of exactly zero is not called growth", () => {
+  const f = copy(), R = Object.assign({}, P.reading(f, T0), { credit: "NORMAL" });
+  f.momentum.find((m) => m.id === "CR").g13 = 0;
+  assert.match(P.headline(f, R), /^Bank credit has not changed/);
+});
+test("Astra M4: a late GDP takes away the impulse only", () => {
+  const f = copy(), g = f.status.find((s) => s.id === "GDP");
+  g.due = g.late = "2020-01-01T00:00:00Z";
+  assert.equal(P.reading(f, T0).gdpLate, true);
+  assert.equal(P.reading(f, T0).credit, f.credit);
+  assert.match(code, /R\.gdpLate/);
+});
+test("published file: the three groups add up to the borrowings of all banks", () => {
+  const bo = D.momentum.find((m) => m.id === "BO");
+  for (const k of [4, 13, 52]) {
+    const sum = D.groups.reduce((s, g) => s + g.cols.BO["d" + k] + g.cols.BO["j" + k], 0);
+    assert.ok(Math.abs(sum - bo["d" + k] - bo["j" + k]) < 4, k);
+  }
+  assert.deepEqual(D.notices.review, []);
+});
 test("what stands out: only rare changes, and marked if there is a jump", () => {
   const f = copy();
   f.momentum.forEach((m) => { m.pct4 = m.pct13 = 50; });

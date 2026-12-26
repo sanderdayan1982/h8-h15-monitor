@@ -138,6 +138,72 @@ class Notices(unittest.TestCase):
             B.parse_notes("<html>maintenance</html>")
 
 
+def acquired(day, line, amount, who=DCB):
+    return (day, who + "acquired $%s billion in assets. The major asset item affected was the following: %s, $%s billion." % (amount, line, amount))
+
+
+class PublishedNotices(unittest.TestCase):
+    """Astra B3: one notice can disappear while its date stays."""
+    A, B_ = acquired("20261104", "commercial and industrial loans", "5.0"), acquired("20261104", "consumer loans", "0.9")
+    NEW = acquired("20261202", "consumer loans", "3.0")
+
+    def setUp(self):
+        self.old = build(notes=page(self.A, self.B_))
+
+    def amounts(self, d):
+        return [n["items"] for n in d["notices"]["items"]]
+
+    def test_one_of_two_notices_of_a_date_disappears(self):
+        d = build(notes=page(self.A), old=self.old)
+        self.assertEqual(self.amounts(d), [{"CI": 5000.0}, {"CO": 900.0}])
+        self.assertEqual(d["notices"]["review"], [{"date": "2026-11-04", "lost": 1}])
+        self.assertEqual(d["who"]["13"], self.old["who"]["13"])
+
+    def test_a_new_notice_enters_even_with_another_under_review(self):
+        d = build(notes=page(self.NEW, self.A), old=self.old)
+        self.assertEqual(self.amounts(d), [{"CO": 3000.0}, {"CI": 5000.0}, {"CO": 900.0}])
+        self.assertEqual(len(d["notices"]["review"]), 1)
+        again = build(notes=page(self.NEW, self.A, self.B_), old=d)     # the page is well again
+        self.assertEqual((len(again["notices"]["items"]), again["notices"]["review"]), (3, []))
+
+    def test_corrected_amount_enters_alone_and_is_recorded(self):
+        d = build(notes=page(self.A, acquired("20261104", "consumer loans", "1.1")), old=self.old)
+        self.assertEqual(self.amounts(d), [{"CI": 5000.0}, {"CO": 1100.0}])
+        self.assertEqual(d["notices"]["log"], [{"seen": "2026-12-26", "date": "2026-11-04", "old": {"CO": 900.0}, "new": {"CO": 1100.0}}])
+        self.assertEqual(d["notices"]["review"], [])
+
+    def test_notice_with_other_lines_or_unreadable_waits(self):
+        for other in (acquired("20261104", "cash assets", "0.9"), ("20261104", DCB + "acquired $0.9 billion in assets.")):
+            d = build(notes=page(self.A, other), old=self.old)
+            self.assertEqual(self.amounts(d), [{"CI": 5000.0}, {"CO": 900.0}])
+            self.assertEqual(len(d["notices"]["review"]), 1)
+
+    def test_accepted_change_is_applied_and_recorded(self):
+        d = build(notes=page(self.A), old=self.old, accept="withdrawn by the Fed")
+        self.assertEqual(self.amounts(d), [{"CI": 5000.0}])
+        self.assertEqual((d["notices"]["review"], d["notices"]["log"][0]["reason"]), ([], "withdrawn by the Fed"))
+        self.assertEqual(build(notes=page(self.A), old=d)["notices"]["log"], d["notices"]["log"])
+
+    def test_wording_only_changes_nothing(self):
+        d = build(notes=page(self.A, (self.B_[0], self.B_[1].replace("acquired", "today acquired"))), old=self.old)
+        self.assertEqual((d["notices"]["review"], d["notices"]["log"], d["momentum"]), ([], [], self.old["momentum"]))
+
+    def test_same_text_that_can_no_longer_be_read_waits(self):
+        old = copy.deepcopy(self.old)
+        with mock.patch.object(B, "read_paragraph", lambda p: None):
+            d = build(notes=page(self.A, self.B_), old=old)
+        self.assertEqual(self.amounts(d), [{"CI": 5000.0}, {"CO": 900.0}])
+        self.assertEqual(d["notices"]["review"], [{"date": "2026-11-04", "lost": 2}])
+
+    def test_order_on_the_page_does_not_matter(self):
+        d = build(notes=page(self.B_, self.A), old=self.old)
+        self.assertEqual((d["notices"]["review"], d["notices"]["log"]), ([], []))
+
+    def test_review_survives_a_page_that_does_not_answer(self):
+        d = build(notes=None, old=build(notes=page(self.A), old=self.old))
+        self.assertEqual(d["notices"]["review"], [{"date": "2026-11-04", "lost": 1}])
+
+
 class Jumps(unittest.TestCase):
     def test_jump_leaves_the_change_and_not_the_level(self):
         r = copy.deepcopy(W)
@@ -241,6 +307,21 @@ class Arithmetic(unittest.TestCase):
         want = 100 * (c.change(13) - c.change(13, i - 13)) / 7_500_000
         self.assertAlmostEqual(D["impulse"]["value"], want, places=3)
 
+    def test_no_impulse_with_an_old_gdp(self):
+        """Astra M4: only the impulse stops; the states do not need GDP."""
+        r = {**W, "GDP": {d: v for d, v in W["GDP"].items() if d <= "2023-01-01"}}
+        d = build(r)
+        self.assertIsNone(d["impulse"]["value"])
+        self.assertEqual((d["credit"], d["funding"]["state"], d["bridge"]), (D["credit"], D["funding"]["state"], D["bridge"]))
+        self.assertEqual(d["growth"]["impulse"][WED.index("2023-06-07")], D["growth"]["impulse"][WED.index("2023-06-07")])
+
+    def test_growth_points_have_a_base(self):
+        for n in (4, 13, 52):
+            self.assertEqual(D["who"][str(n)]["base"], W["LL"][WED[-1 - n]])
+
+    def test_scenario_d_has_the_loans_to_nonbank_financials(self):
+        self.assertAlmostEqual(D["groups"][2]["cols"]["NF"]["d4"], W["NFF"][WED[-1]] - W["NFF"][WED[-5]])
+
     def test_net_balance_has_no_percent(self):
         m = {x["id"]: x for x in D["momentum"]}["ND"]
         self.assertIsNone(m["g13"])
@@ -301,6 +382,17 @@ class Protections(unittest.TestCase):
             r = copy.deepcopy(W)
             r["CI"][d] = 1.0
             self.fails("impossible date", r)
+
+    def test_first_file_must_start_at_the_start(self):
+        """Astra M2."""
+        self.fails("does not start on 2015-01-07", {k: ({d: v for d, v in x.items() if d != WED[0]} if k != "GDP" else x) for k, x in W.items()})
+
+    def test_nothing_before_its_official_release(self):
+        """Astra M3."""
+        at = lambda *a: datetime(*a, tzinfo=timezone.utc)
+        self.fails("not released", now=at(2026, 12, 17, 17, 0))
+        self.fails("not released", now=at(2026, 12, 18, 21, 14))
+        self.assertEqual(build(now=at(2026, 12, 18, 21, 15))["as_of"], "2026-12-09")
 
     def test_older_source(self):
         r = {k: {d: v for d, v in x.items() if d != WED[-1]} for k, x in W.items()}
