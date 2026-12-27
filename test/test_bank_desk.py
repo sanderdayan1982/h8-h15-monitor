@@ -642,6 +642,57 @@ class Round3(unittest.TestCase):
         self.assertEqual([n["items"] for n in build(notes=p)["notices"]["items"]], [{"CO": 5000.0}, {"CO": -5000.0}])
 
 
+class ReplaySafety(unittest.TestCase):
+    one = NOTE[NOTE.index("<p>"):NOTE.index("</p>") + 4]
+    twins = NOTE.replace(one, one + one.replace("divested $7.2", "divested $7.3"))
+
+    def test_twins_stop_replay_even_without_a_baseline(self):
+        for old in (None, D):
+            with self.assertRaisesRegex(B.DeskError, "ambiguous notices"):
+                B.replay(W, self.twins, old)
+
+    def test_explicitly_reviewed_pair_is_allowed(self):
+        approved = build(notes=self.twins, old=D, accept="two separate operations")
+        self.assertIn("wednesday,credit", B.replay(W, self.twins, approved))
+
+    def test_exact_duplicate_counted_once(self):
+        self.assertEqual(B.replay(W, NOTE, D), B.replay(W, NOTE.replace(self.one, self.one * 2), D))
+
+    def test_pending_review_and_missing_page_stop_replay(self):
+        pending = build(notes=self.twins, old=D)
+        for page_text, old in [(NOTE, pending), (None, D), (NOTE, build(notes=self.twins, old=D, accept="verified"))]:
+            with self.assertRaises(B.DeskError):
+                B.replay(W, page_text, old)
+
+    def test_rejected_replay_preserves_previous_csv(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(B, "load", return_value=W), mock.patch.object(B, "fetch_notes", return_value=self.twins), mock.patch("sys.stderr"):
+            out = os.path.join(folder, "published.json")
+            path = os.path.join(folder, "history.csv")
+            with open(path, "w") as f:
+                f.write("original")
+            self.assertEqual(B.main(["--out", out, "--replay", path]), 1)
+            with open(path) as f:
+                self.assertEqual(f.read(), "original")
+
+    def test_replay_writes_csv_but_never_overwrites_json(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(B, "load", return_value=W), mock.patch.object(B, "fetch_notes", return_value=NOTE), mock.patch("sys.stderr"):
+            out = os.path.join(folder, "published.json")
+            path = os.path.join(folder, "history.csv")
+            with open(out, "w") as f:
+                json.dump(D, f)
+            self.assertEqual(B.main(["--out", out, "--replay", path]), 0)
+            with open(path) as f:
+                self.assertEqual(f.read(), B.replay(W, NOTE, D))
+            self.assertEqual(B.main(["--out", out, "--replay", out]), 1)
+            with open(out) as f:
+                self.assertEqual(json.load(f), D)
+
+    def test_no_estimated_first_build(self):
+        for cal in ("", CAL[:CAL.index("<td>Monday")], CAL[CAL.index("<td>Monday"):]):
+            with self.assertRaisesRegex(B.DeskError, "first build requires official"):
+                build_cal(lambda u: cal, None)
+
+
 def build_cal(fetcher, old, r=None):
     return B.build(copy.deepcopy(r or W), NOTE, NOW, old, cal_fetcher=fetcher)
 

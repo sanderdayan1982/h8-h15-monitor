@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -244,9 +245,10 @@ def parse_notes(page, since=START):
     return sorted(out, key=lambda x: x["date"], reverse=True)
 
 
-def set_twins_aside(notes, known):
+def set_twins_aside(notes, previous, *, strict=False):
     """Two notices of one date, from the same banks, with the same lines and signs: two operations, or one written twice?
     Nobody can tell from the page, so neither is used, unless both (date, id) are already in the published file."""
+    known = {(n["date"], n.get("id")) for n in previous if n["items"]}
     kind = lambda n: (n["date"], n["who"], tuple(sorted((k, v > 0) for k, v in n["items"].items())))
     groups = {}
     for n in notes:
@@ -254,6 +256,8 @@ def set_twins_aside(notes, known):
             groups.setdefault(kind(n), []).append(n)
     for g in groups.values():
         if len(g) > 1 and any((n["date"], n["id"]) not in known for n in g):
+            if strict:
+                raise DeskError("ambiguous notices on %s: review before replay" % g[0]["date"])
             for n in g:
                 n["items"] = None
     return notes
@@ -546,9 +550,11 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
         nxt = (old or {}).get("next_release") or {}
         saved = [datetime.fromisoformat(nxt["at"].replace("Z", "+00:00")).astimezone(NY).date().isoformat()] if nxt.get("official") else []
     official = official_days(today, saved, cal_fetcher)
-    (_, out_on, _), *rel = releases(date.fromisoformat(as_of) - timedelta(7), today, official=official)
+    (_, out_on, confirmed), *rel = releases(date.fromisoformat(as_of) - timedelta(7), today, official=official)
     if now < at_ny(out_on, 16, 15):
         raise DeskError("the week of %s is not released until %s 16:15 New York" % (as_of, out_on))
+    if not old and (not confirmed or not rel[0][2]):
+        raise DeskError("first build requires official H.8 dates for this week and the next")
     gone = U.lost(old, r, now)
     if gone and not accept:
         raise DeskError("published values have disappeared (%d): %s" % (len(gone), ", ".join("%s %s" % (x["series"], x["date"]) for x in gone[:6])))
@@ -559,7 +565,7 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     try:
         notes, read_at = parse_notes(page) if page else None, now.astimezone(UTC).strftime(ISO)
         if notes and not accept:                                   # accepting says that both are real
-            set_twins_aside(notes, {(n["date"], n.get("id")) for n in prev.get("items", []) if n["items"]})
+            set_twins_aside(notes, prev.get("items", []))
     except (DeskError, ValueError):
         notes = None
     review, notice_log = prev.get("review", []), prev.get("log", [])
@@ -679,10 +685,21 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     }
 
 
-def replay(r, page):
+def replay(r, page, old=None):
     """State of every week that can be judged. Descriptive, with revised data."""
     wed = wednesdays(r)
-    ln = lines(r, wed, parse_notes(page))
+    if not page:
+        raise DeskError("cannot replay without the Fed notices")
+    prev = (old or {}).get("notices", {})
+    if prev.get("review"):
+        raise DeskError("resolve pending notice reviews before replay")
+    previous = prev.get("items", [])
+    notes = set_twins_aside(parse_notes(page), previous, strict=True)
+    if previous:
+        notes, review, _ = merge_notices(previous, notes)
+        if review:
+            raise DeskError("notice review required before replay: %s" % review[0]["date"])
+    ln = lines(r, wed, notes)
     out = ["wednesday,credit,funding,bridge,deposits_large,borrowings_large,deposits_small,borrowings_small"]
     for j in range(len(wed)):
         c, f, b, g = states_at(ln, j)
@@ -720,8 +737,14 @@ def main(argv=None):
         except (DeskError, OSError):
             page = None
         if a.replay:
-            with open(a.replay, "w", encoding="utf-8") as fh:
-                fh.write(replay(r, page))
+            if os.path.realpath(a.replay) == os.path.realpath(a.out):
+                raise DeskError("replay output must differ from the published JSON")
+            result = replay(r, page, old)
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(a.replay))) as folder:
+                tmp = os.path.join(folder, "history.csv")
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    fh.write(result)
+                os.replace(tmp, a.replay)
             return 0
         doc = build(r, page, now, old, accept=a.accept_loss)
     except (DeskError, ValueError, OSError, KeyError) as e:
