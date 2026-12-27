@@ -174,7 +174,7 @@ Los tres estados de las 558 semanas y los importes de los 65 avisos son **idént
 - La columna «Net due abroad» de la sección 10 perdía el signo menos en 96 de las 623 semanas (entre abril de 2019 y agosto de 2021). El dato y el CSV siempre fueron correctos: el fallo era solo de pantalla. Lo encontró Astra al escribir su manual.
 - No cambia ningún estado, importe, umbral ni archivo de datos.
 
-## 17. Protección de la reconstrucción y del primer arranque (27-dic-2026)
+## 18. Protección de la reconstrucción y del primer arranque (27-dic-2026)
 
 - **R13-01.** La reconstrucción con `--replay` comprueba los avisos con el filtro de la actualización ordinaria. Usa el JSON de `--out` como referencia si existe. Ante dos avisos ambiguos, una revisión pendiente, un cambio que exige revisión o una página de avisos ausente, se detiene y conserva el CSV anterior. Dos operaciones ya aceptadas con las mismas fechas y huellas se admiten. Una repetición literal cuenta una vez. La reconstrucción no aprueba avisos.
 - **R13-02.** Sin JSON previo se requieren fechas oficiales para el corte recibido y el siguiente. Si faltan, se espera al siguiente intento. Con una copia previa se mantiene la recuperación por semana del calendario guardado y la indicación EST cuando corresponda.
