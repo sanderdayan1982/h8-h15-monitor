@@ -1,0 +1,42 @@
+# US Bank Desk: builds data/us_bank_desk.json from FRED and the Fed's page of notices. No secrets needed.
+# H.8 comes out Friday 16:15 New York, or another day after a holiday. Every business day has several tries. Nothing new = no commit.
+name: bank-desk
+on:
+  schedule:
+    - cron: "10 14 * * 1-5"
+    - cron: "45 20 * * 1-5"
+    - cron: "40 21 * * 1-5"
+    - cron: "30 23 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      accept_loss:
+        description: "Only if the source officially withdrew a value: write the reason. It stays recorded on the page."
+        required: false
+        default: ""
+permissions:
+  contents: write
+concurrency:
+  group: bank-desk
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python test/test_bank_desk.py
+      - env:
+          REASON: ${{ inputs.accept_loss }}
+        run: python engine/bank_desk.py ${REASON:+--accept-loss "$REASON"}
+      - name: Publish if there is something new
+        run: |
+          if [ -z "$(git status --porcelain data/us_bank_desk.json)" ]; then echo "nothing new"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/us_bank_desk.json
+          git commit -m "data(bank-desk): $(python -c "import json;d=json.load(open('data/us_bank_desk.json'));print(d['as_of'])") [skip netlify]"
+          for i in 1 2 3; do git pull --rebase origin main && git push origin HEAD:main && exit 0; sleep $((i * 5)); done
+          exit 1

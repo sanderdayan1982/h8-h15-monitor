@@ -34,3 +34,16 @@
   to   = "/USD_Liquidity_Desk.html"
   status = 200
   force  = true
+
+# US Bank Credit & Funding Desk v1.0 sustituye al monitor H.8/H.15 en la dirección de siempre.
+# index.html se conserva en el repositorio, sin servir. Los tipos del H.15 se leen en la suite G8.
+[[redirects]]
+  from = "/"
+  to   = "/US_Bank_Desk.html"
+  status = 200
+  force  = true
+[[redirects]]
+  from = "/index.html"
+  to   = "/US_Bank_Desk.html"
+  status = 200
+  force  = true
