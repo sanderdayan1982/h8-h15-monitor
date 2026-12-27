@@ -173,3 +173,10 @@ test("scenario A keeps its distance when one sector falls", () => {
   const f = copy(), w = f.who["13"]; w.rows.forEach((r, i) => { r.change = i ? 10 : -5; }); w.total = 35000; w.hf = 15000; w.jump = 0;
   assert.match(P.conditions(f, P.reading(f, T0))[0].here[0][0], /\(now \+\$15\.0bn of \+\$35\.0bn; half is \+\$17\.5bn\)/);
 });
+test("the weekly table keeps the minus sign of a level", () => {
+  assert.equal(P.level(-164829), "\u2212164.8");
+  assert.equal(P.level(427079), "427.1");
+  assert.equal(P.level(20259900), "20,259.9");
+  assert.ok(D.weekly.cols.ND.filter((v) => v < 0).length > 90);
+  assert.match(js, /td\(level\(C\[h\[0\]\]\[i\]\), 1\)/);
+});

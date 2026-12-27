@@ -169,3 +169,7 @@ Los tres estados de las 558 semanas y los importes de los 65 avisos son **idént
 - **R12-03:** B, C y D dicen los puntos que faltan hasta su límite. Si algún sector baja, A enseña los importes.
 - **R12-04:** un aviso escrito dos veces ya no se resta dos veces.
 - Pruebas: 81 del motor y 22 de la página. Las 89 anteriores siguen iguales.
+
+## 17. Corrección de la tabla histórica (27-dic-2026)
+- La columna «Net due abroad» de la sección 10 perdía el signo menos en 96 de las 623 semanas (entre abril de 2019 y agosto de 2021). El dato y el CSV siempre fueron correctos: el fallo era solo de pantalla. Lo encontró Astra al escribir su manual.
+- No cambia ningún estado, importe, umbral ni archivo de datos.

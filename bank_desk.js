@@ -19,6 +19,7 @@ function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return "&#"
 function neg0(v, d) { return Number(Math.abs(v).toFixed(d)) === 0; }
 function sgn(v, d, unit) { if (!ok(v)) return "—"; return (neg0(v, d) ? "" : v < 0 ? MIN : "+") + f(v, d) + (unit || ""); }
 function bn(v, d) { return sgn(v / 1000, d == null ? 1 : d); }
+function level(v) { return bn(v).replace("+", ""); }   // a level keeps its minus sign
 function usd(v) {                       // level, input in $ millions
   if (!ok(v)) return "—";
   var a = Math.abs(v), s = v < 0 ? MIN : "";
@@ -100,7 +101,7 @@ function headline(D, R) {
     {NORMAL: "Bank funding is normal.", WATCH: "One bank funding gauge is unusual.", PRESSURE: "There is pressure in bank funding.", "FUNDING STRESS": "There is funding stress in one group of banks.", "SEVERE STRESS": "There is severe funding stress in one group of banks.", INCOMPLETE: "There is no funding reading."}[R.funding] +
     " This page gives no dollar direction.";
 }
-var API = {ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, day: day, reading: reading, persistence: persistence, outliers: outliers, conditions: conditions, doubts: doubts, risers: risers, fallers: fallers, shares: shares, headline: headline};
+var API = {ok: ok, sgn: sgn, usd: usd, dusd: dusd, live: live, day: day, reading: reading, persistence: persistence, outliers: outliers, conditions: conditions, doubts: doubts, risers: risers, fallers: fallers, shares: shares, headline: headline, level: level};
 if (typeof module === "object" && module.exports) { module.exports = API; return; }
 
 /* ── chart ── */
@@ -252,7 +253,7 @@ function paint(D, R) {
   D.notices.items.forEach(function (x) { mark[x.date] = 1; });
   var hist = function (lim) {
     var o = ""; for (var i = n - 1; i >= Math.max(0, n - lim); i--) { var g = function (k) { return i ? bn(C[k][i] - C[k][i - 1]) : "—"; };
-      o += row([td(dates[i] + (mark[dates[i]] ? " <b>N</b>" : ""))].concat(HC.map(function (h) { return td(f(C[h[0]][i] / 1000, 1), 1); }), [td(g("CR"), 1), td(g("LL"), 1), td(g("CI"), 1), td(g("DE"), 1), td(g("BO"), 1)])); }
+      o += row([td(dates[i] + (mark[dates[i]] ? " <b>N</b>" : ""))].concat(HC.map(function (h) { return td(level(C[h[0]][i]), 1); }), [td(g("CR"), 1), td(g("LL"), 1), td(g("CI"), 1), td(g("DE"), 1), td(g("BO"), 1)])); }
     $("hist").innerHTML = "<thead>" + row([th("Wednesday")].concat(HC.map(function (h) { return th(h[1], 1); }), [th("Credit, change", 1), th("Loans, change", 1), th("Business loans, change", 1), th("Deposits, change", 1), th("Borrowings, change", 1)])) + "</thead><tbody>" + o + "</tbody>"; };
   hist(26); var full = false;
   $("more").onclick = function () { full = !full; hist(full ? 1e6 : 26); this.textContent = full ? "Show last 26 weeks" : "Show all weeks"; };
