@@ -154,3 +154,22 @@ test("headline follows the live reading", () => {
   const R = Object.assign({}, P.reading(D, T0), { credit: "SHRINKING", funding: "SEVERE STRESS" });
   assert.match(P.headline(D, R), /shrinking.*severe funding stress.*no dollar direction/);
 });
+test("Astra R12-03: B, C and D give the distance to their limit", () => {
+  const f = copy(), w = f.who["13"], s = f.funding.gauges.find((x) => x.key === "DES"), nd = f.momentum.find((x) => x.id === "ND");
+  const line = () => P.conditions(f, P.reading(f, T0)).map((x) => x.here[0][0].replace(/<[^>]+>/g, ""));
+  w.rows.forEach((r) => { r.change = 10; }); w.total = 50; w.hf = 30; w.base = 2646; w.jump = 0;
+  s.value = -0.41; s.pct3y = 40; nd.pct4 = 52; nd.d4 = 5;
+  let t = line();
+  assert.match(t[1], /\+1\.89%, 1\.89 points above zero\)/);
+  assert.match(t[2], /\+0\.41%, 0\.91 points above the limit of −0\.50%; percentile 60\.0, it needs 5 or less\)/);
+  assert.match(t[3], /percentile 52\.0, 28\.0 points below the limit of 80\)/);
+  w.total = -50; s.value = 0.62; s.pct3y = 97; nd.pct4 = 84; nd.d4 = -5; t = line();
+  assert.match(t[1], /−1\.89%, 1\.89 points below zero\)/);
+  assert.match(t[2], /−0\.62%, 0\.12 points below the limit of −0\.50%; percentile 3\.0/);
+  assert.match(t[3], /4\.0 points above the limit of 80; and it is not a rise\)/);
+  s.pct3y = null; assert.doesNotMatch(line()[2], /percentile|NaN|undefined/);
+});
+test("scenario A keeps its distance when one sector falls", () => {
+  const f = copy(), w = f.who["13"]; w.rows.forEach((r, i) => { r.change = i ? 10 : -5; }); w.total = 35000; w.hf = 15000; w.jump = 0;
+  assert.match(P.conditions(f, P.reading(f, T0))[0].here[0][0], /\(now \+\$15\.0bn of \+\$35\.0bn; half is \+\$17\.5bn\)/);
+});

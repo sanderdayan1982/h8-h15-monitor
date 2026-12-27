@@ -59,7 +59,9 @@ function conditions(D, R) {
   var w = D.who["13"], g = {}, u = {};
   D.funding.gauges.forEach(function (x) { g[x.key] = x.state; }); D.groups.forEach(function (x) { u[x.key] = x.cols; });
   var now = function (t) { return " (now " + t + ")"; };
-  var pc = w.total > 0 && !fallers(w).length ? now((100 * w.hf / w.total).toFixed(1) + "%, " + Math.abs(100 * w.hf / w.total - 50).toFixed(1) + " points " + (w.hf >= w.total / 2 ? "above" : "below") + " half" + (w.jump ? " " + EST : "")) : "";
+  var pc = w.total > 0 && !fallers(w).length ? now((100 * w.hf / w.total).toFixed(1) + "%, " + Math.abs(100 * w.hf / w.total - 50).toFixed(1) + " points " + (w.hf >= w.total / 2 ? "above" : "below") + " half" + (w.jump ? " " + EST : "")) : w.total > 0 ? now(dusd(w.hf) + " of " + dusd(w.total) + "; half is " + dusd(w.total / 2) + (w.jump ? " " + EST : "")) : "";
+  /* distance from a number to its limit, taken from the rounded number that is on the screen */
+  var gap = function (v, limit, n) { return Math.abs(+v.toFixed(n) - limit).toFixed(n) + " points " + (+v.toFixed(n) >= limit ? "above" : "below") + " "; };
   var des = D.funding.gauges.find(function (x) { return x.key === "DES"; }), nd = byId(D.momentum, "ND");
   var ci = w.rows.find(function (x) { return x.key === "CI"; }).change, cash = byId(D.momentum, "CA"), hot = function (k) { return g[k] === "UNUSUAL" || g[k] === "EXTREME"; };
   return [
@@ -67,11 +69,11 @@ function conditions(D, R) {
       here: [["Households and businesses take at least half of the rise in loans, 13 weeks" + pc, w.total > 0 && w.hf >= w.total / 2], ["Bank credit is NORMAL or FAST", R.credit === "NORMAL" || R.credit === "FAST"], ["Business loans rose", ci > 0]],
       suite: "POL and IYDT-2Y"},
     {name: "B · Net loan contraction", read: "Repayments, sales and write-offs are larger than the new loans. The H.8 does not say which, or whether banks refuse or borrowers do not ask. Some sectors can still grow: see section 02.",
-      here: [["Loans fell over 13 weeks" + (w.base ? now(sgn(100 * w.total / w.base, 2, "%") + (w.jump ? " " + EST : "")) : ""), w.total < 0], ["Business loans fell", ci < 0], ["Securities or cash rose", w.securities > 0 || cash.d13 > 0]], suite: "RISK-G8, CRD and Curve"},
+      here: [["Loans fell over 13 weeks" + (w.base ? now(sgn(100 * w.total / w.base, 2, "%") + ", " + gap(100 * w.total / w.base, 0, 2) + "zero" + (w.jump ? " " + EST : "")) : ""), w.total < 0], ["Business loans fell", ci < 0], ["Securities or cash rose", w.securities > 0 || cash.d13 > 0]], suite: "RISK-G8, CRD and Curve"},
     {name: "C · Small banks lose deposits", read: "The deposits can move to another bank or to the Treasury, or disappear when loans are repaid. The banks may borrow more, use their cash or sell assets. This page does not see which bank or why.",
-      here: [["The fall in small-bank deposits is unusual" + (ok(des.value) ? now(sgn(-des.value, 2, "%") + "; it needs a fall of " + des.anchor.toFixed(1) + "% or more, and percentile 5 or less") : ""), hot("DES")], ["Large-bank deposits rose, 4 weeks", u.L.DE.d4 > 0], ["Small-bank borrowings rose, 4 weeks", u.S.BO.d4 > 0]], suite: "BANKS and RISK-G8"},
+      here: [["The fall in small-bank deposits is unusual" + (ok(des.value) ? now(sgn(-des.value, 2, "%") + ", " + gap(-des.value, -des.anchor, 2) + "the limit of " + sgn(-des.anchor, 2, "%") + (ok(des.pct3y) ? "; percentile " + (100 - des.pct3y).toFixed(1) + ", it needs 5 or less" : "")) : ""), hot("DES")], ["Large-bank deposits rose, 4 weeks", u.L.DE.d4 > 0], ["Small-bank borrowings rose, 4 weeks", u.S.BO.d4 > 0]], suite: "BANKS and RISK-G8"},
     {name: "D · More funding from offices abroad", read: "It can be a need for cash, or just earning the interest the Fed pays on reserves. It is a net balance, not a measured flow of dollars. XCCY helps to judge whether it fits funding pressure. It does not prove the reason.",
-      here: [["The state is DOLLARS IN" + (ok(nd.pct4) ? now("percentile " + f(nd.pct4, 0) + "; it needs a rise at 80 or more") : ""), R.bridge === "DOLLARS IN"], ["Cash of foreign banks in the US rose, 4 weeks", u.F.CA.d4 > 0], ["Their loans to nonbank financials, or their securities, rose, 4 weeks", u.F.NF.d4 > 0 || u.F.SEC.d4 > 0]], suite: "XCCY"}
+      here: [["The state is DOLLARS IN" + (ok(nd.pct4) ? now("percentile " + nd.pct4.toFixed(1) + ", " + gap(nd.pct4, 80, 1) + "the limit of 80" + (nd.d4 > 0 ? "" : "; and it is not a rise")) : ""), R.bridge === "DOLLARS IN"], ["Cash of foreign banks in the US rose, 4 weeks", u.F.CA.d4 > 0], ["Their loans to nonbank financials, or their securities, rose, 4 weeks", u.F.NF.d4 > 0 || u.F.SEC.d4 > 0]], suite: "XCCY"}
   ].map(function (s) {
     s.met = s.here.filter(function (x) { return x[1]; }).length;
     s.status = R.late || [R.credit, R.funding, R.bridge].indexOf("INCOMPLETE") >= 0 ? "INCOMPLETE" : !s.here[0][1] ? "NOT ACTIVE" : s.met === s.here.length ? "OBSERVED HERE" : "PARTIAL MATCH";
@@ -168,7 +170,7 @@ function paint(D, R) {
     card("More funding from offices abroad?", chip(R.bridge), '<p>Net debt to their own offices abroad: <b class="num">' + dusd(nd.d4) + "</b>" + e(nd.j4) + " in 4 weeks, <b class=\"num\">" + dusd(nd.d13) + "</b>" + e(nd.j13) + " in 13.</p><p>" + lasted(persistence(D, R, 3)) + "</p><p>Then look at: <b>XCCY</b>, which has the price.</p>");
   var q = doubts(D);
   $("doubt").hidden = !(q.unread.length + q.review.length);
-  $("doubt").innerHTML = (q.unread.length ? "<p>" + chip("NOT DISCOUNTED") + " A Fed notice could not be read: " + q.unread.map(day).join(", ") + ". Changes that cross that week can include a jump that is not credit.</p>" : "") + (q.review.length ? "<p>" + chip("UNDER REVIEW") + " A Fed notice has changed: " + q.review.map(day).join(", ") + ". The numbers keep the earlier copy.</p>" : "") + "<p>See section 06.</p>";
+  $("doubt").innerHTML = (q.unread.length ? "<p>" + chip("NOT DISCOUNTED") + " A Fed notice could not be used: " + q.unread.map(day).join(", ") + ". Changes that cross that week can include a jump that is not credit.</p>" : "") + (q.review.length ? "<p>" + chip("UNDER REVIEW") + " A Fed notice has changed: " + q.review.map(day).join(", ") + ". The numbers keep the earlier copy.</p>" : "") + "<p>See section 06.</p>";
   var out = outliers(D);
   $("outliers").innerHTML = out.length ? out.slice(0, 8).map(function (x) { return '<p style="padding:5px 0"><b>' + x.name + '</b>: <b class="num">' + dusd(x.change) + "</b>" + e(x.est) + " in " + x.weeks + " weeks. " + (x.pct >= 50 ? "Higher than " + f(x.pct, 0) : "Lower than " + f(100 - x.pct, 0)) + "% of the last three years.</p>"; }).join("") : "<p>Nothing is rare this week.</p>";
 

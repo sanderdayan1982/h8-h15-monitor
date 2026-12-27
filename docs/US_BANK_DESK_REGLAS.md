@@ -1,4 +1,4 @@
-# US Bank Credit & Funding Desk (H.8) · Reglas v1.2
+# US Bank Credit & Funding Desk (H.8) · Reglas v1.3
 
 Página de contexto: **VOTE 0**. Reglas escritas el 26-dic-2026, **antes** de pasar el histórico por ellas.
 
@@ -34,7 +34,8 @@ La Fed avisa cuando un banco compra o vende carteras a entidades que no son banc
 - Signos: los importes con signo van como están escritos. En un aviso de venta («divested») sin ningún signo, son bajadas. En un cambio de casilla, lo que está antes de «to» baja y lo que está después sube. 
 - El signo se lee igual se escriba como se escriba: guion, signo menos, raya, entidad HTML, espacio en medio, detrás del dólar o la palabra «minus». Los importes en «million» se pasan a miles de millones.
 - La lista se lee entera o no se lee: si queda algo sin entender, el aviso no se usa.
-- **Cada aviso tiene que cuadrar consigo mismo:** activos menos pasivos = el residual que da la propia Fed, con margen de 0.35 mil millones por redondeo. Si no da residual, el resultado debe ser cero o, si solo hay un lado, parecido al tamaño de la operación (15 %). El cuadre se mira por tamaño, sin dirección: el 30-sep-2026 la Fed escribió la dirección al revés. De los 64 avisos leídos desde 2015, 63 cumplen; el otro, de 2016, solo da un importe y no hay con qué cuadrarlo.
+- **Cada aviso tiene que cuadrar consigo mismo:** activos menos pasivos = el residual que da la propia Fed, con margen de 0.35 mil millones por redondeo. También cuenta la dirección del residual, salvo que sea tan pequeño como el redondeo. Hay una sola excepción, leída a mano y marcada por su texto exacto: el 30-sep-2026 la Fed escribió la dirección al revés. Si no da residual y hay activos y pasivos, la diferencia debe ser cero, con el mismo margen de 0.35. Si solo hay un lado, debe parecerse al tamaño de la operación (15 %) y tener su dirección. Límite: un error igual en los dos lados a la vez no se puede ver. De los 64 avisos leídos desde 2015, 63 cumplen; el otro, de 2016, solo da un importe y no hay con qué cuadrarlo.
+- Dos avisos de la misma fecha, los mismos bancos, las mismas líneas y los mismos signos pueden ser dos operaciones o uno escrito dos veces. La página no permite saberlo: no se usa ninguno nuevo y queda en revisión hasta que alguien lo confirme. No ha pasado nunca desde 2015.
 - Un aviso que el motor no sabe leer se enseña con **NOT DISCOUNTED** y no se resta nada.
 - Los avisos no dicen si afectan a bancos grandes o pequeños. Los medidores por grupo no se corrigen: si hay un aviso con depósitos o deuda en la ventana, se dice al lado.
 - Si la página de avisos no responde, se conservan los ya leídos con la fecha de la última lectura.
@@ -97,7 +98,7 @@ Cuatro. Cada uno tiene **una** condición que lo define; sin ella está NOT ACTI
 En A, si los préstamos no suben, la condición no se cumple.
 
 ## 9. Vigencia
-El H.8 sale el viernes de la semana siguiente a las 16:15 de Nueva York. Si el viernes es festivo, el jueves. Si el calendario oficial de FRED da otra fecha, vale esa. Si el calendario no responde, vale el último que respondió; la regla del viernes solo se usa si no hay ninguno. FRESH: es el último que debería existir. DUE: ya pasó la hora, con 15 minutos de margen para que FRED cargue el dato. LATE: pasó un día hábil más. Con LATE no hay estados: la página pone INCOMPLETE. La página lo recalcula cada minuto.
+El H.8 sale el viernes de la semana siguiente a las 16:15 de Nueva York. Si el viernes es festivo, el jueves. Si el calendario oficial de FRED da otra fecha, vale esa. El calendario se guarda semana a semana: si no responde, o responde a medias, las semanas que falten conservan la fecha oficial ya conocida. Una fecha oficial nueva sustituye a la anterior. La regla del viernes solo se usa si no hay ninguna fecha oficial. FRESH: es el último que debería existir. DUE: ya pasó la hora, con 15 minutos de margen para que FRED cargue el dato. LATE: pasó un día hábil más. Con LATE no hay estados: la página pone INCOMPLETE. La página lo recalcula cada minuto.
 
 ## 10. Protecciones
 Fecha imposible, miércoles perdido, control que no cuadra, dato publicado que desaparece o fuente más vieja que lo publicado: no se escribe y se conserva el archivo anterior. Las revisiones se anotan. El H.8 revisa semanas anteriores en casi cada entrega: es normal.
@@ -159,3 +160,12 @@ Los tres estados, el escenario D (81) y las 11 semanas sin impulso quedan **igua
 - **R11-04:** XCCY ayuda a juzgar; no prueba el motivo.
 - Los escenarios dicen a qué distancia está su condición principal.
 - Pruebas: 69 del motor y 20 de la página. Las 75 anteriores siguen iguales.
+
+## 16. Cambios de la v1.3 (27-dic-2026, tercera vuelta de Astra)
+Los tres estados de las 558 semanas y los importes de los 65 avisos son **idénticos a la v1.2**. Ningún umbral ha cambiado.
+
+- **R12-01:** un aviso con activos y pasivos ya no tiene el margen del 15 %. Al revisar ese control apareció otro hueco: el residual se comparaba solo por tamaño, y un aviso podía cuadrar por el lado contrario. Ahora cuenta la dirección.
+- **R12-02:** el calendario se conserva semana a semana. Un archivo anterior a la v1.2 aporta su próxima fecha si era oficial.
+- **R12-03:** B, C y D dicen los puntos que faltan hasta su límite. Si algún sector baja, A enseña los importes.
+- **R12-04:** un aviso escrito dos veces ya no se resta dos veces.
+- Pruebas: 81 del motor y 22 de la página. Las 89 anteriores siguen iguales.

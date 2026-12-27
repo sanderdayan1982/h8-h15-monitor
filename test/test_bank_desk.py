@@ -544,5 +544,107 @@ class Protections(unittest.TestCase):
             self.assertEqual(json.loads(first)["as_of"], WED[-1])
 
 
+class Round3(unittest.TestCase):
+    """Astra R12: a notice must square with its direction, a short calendar loses nothing, and one notice is never counted twice."""
+    BOTH = (DCB + "divested $6.8 billion in assets and liabilities to nonbank institutions. The major asset items affected were the following: commercial and industrial loans, "
+            "-$6.4 billion; and consumer loans, -$0.6 billion. The major liability item affected was the following: borrowings, -$%s billion.%s")
+    PART = staticmethod(lambda u: "<p>Friday December 18, 2026</p>")
+
+    @staticmethod
+    def dead(u):
+        raise B.DeskError("no answer")
+
+    def read(self, text):
+        return B.parse_notes(page(("20261104", text)))[0]["items"]
+
+    def test_two_sides_get_no_margin_by_size(self):
+        good = {"CI": -6400.0, "CO": -600.0, "BO": -6800.0}
+        self.assertEqual(self.read(self.BOTH % ("6.8", "")), good)
+        for x in ("0.8", "6.0", "7.6", "13.8"):
+            self.assertIsNone(self.read(self.BOTH % (x, "")), x)
+        old = build(notes=page(("20261104", self.BOTH % ("6.8", ""))))
+        d = build(notes=page(("20261104", self.BOTH % ("0.8", ""))), old=old)
+        self.assertEqual((d["notices"]["items"][0]["items"], d["notices"]["review"], d["notices"]["log"]), (good, [{"date": "2026-11-04", "lost": 1}], []))
+        self.assertEqual((d["who"], d["momentum"]), (old["who"], old["momentum"]))
+
+    def test_direction_of_the_residual_counts(self):
+        end = " The residual (assets less liabilities) %s $%s billion."
+        self.assertIsNotNone(self.read(self.BOTH % ("3.0", end % ("decreased", "4.0"))))
+        self.assertIsNone(self.read(self.BOTH % ("3.0", end % ("increased", "4.0"))))
+        self.assertIsNone(self.read(self.BOTH % ("11.0", end % ("decreased", "4.0"))))      # same size on the other side: 8 billion away
+        self.assertIsNotNone(self.read(self.BOTH % ("6.8", end % ("increased", "0.2"))))    # as small as the rounding
+
+    def test_the_one_slip_of_the_fed_is_read_and_no_other(self):
+        t = (DCB + "divested $5.2 billion in assets to nonbank institutions in the week ending September 30, 2026. The major asset items affected were the following: consumer "
+             "loans, other consumer loans, automobile loans, -$5.2 billion; allowance for credit losses on loans and leases, -$0.9 billion; and cash assets, $5.2 billion. "
+             "The residual (assets less liabilities) %s $0.9 billion.")
+        self.assertEqual(len(B.SLIPS), 1)
+        self.assertEqual(self.read(t % "decreased"), {"CO": -5200.0, "CA": 5200.0})
+        self.assertEqual(self.read(t % "increased"), {"CO": -5200.0, "CA": 5200.0})          # if the Fed corrects it
+        self.assertIsNone(self.read((t % "decreased").replace("5.2", "5.3")))
+
+    def test_one_side_needs_the_direction_of_the_operation(self):
+        self.assertEqual(self.read(DCB + "acquired $5.0 billion in assets. The major asset item affected was the following: consumer loans, $5.0 billion."), {"CO": 5000.0})
+        self.assertIsNone(self.read(DCB + "acquired $5.0 billion in assets. The major asset item affected was the following: consumer loans, -$5.0 billion."))
+
+    def test_short_calendar_loses_no_known_date(self):
+        for f in (self.PART, lambda u: "<p>Friday January 8, 2027</p>"):
+            d = build_cal(f, D)
+            self.assertEqual((d["next_release"], d["status"]), (D["next_release"], D["status"]))
+            self.assertTrue(set(D["calendar"]) <= set(d["calendar"]))
+
+    def test_file_from_before_the_calendar_keeps_its_next_release(self):
+        old = {k: v for k, v in D.items() if k != "calendar"}
+        for f in (self.PART, self.dead):
+            self.assertEqual(build_cal(f, old)["next_release"], D["next_release"])
+        guess = {**old, "next_release": {**D["next_release"], "official": False}}
+        self.assertFalse(build_cal(self.dead, guess)["next_release"]["official"])             # an estimate never becomes official
+
+    def test_no_week_enters_before_its_release_with_a_short_calendar(self):
+        early = {k: ({**x, "2026-12-16": x[WED[-1]]} if k != "GDP" else x) for k, x in W.items()}
+        for old in (D, {k: v for k, v in D.items() if k != "calendar"}):
+            for f in (self.PART, self.dead):
+                with self.assertRaises(B.DeskError) as e:
+                    build_cal(f, old, early)
+                self.assertIn("not released until 2026-12-28", str(e.exception))
+
+    def test_new_official_date_replaces_the_known_one(self):
+        d = build_cal(lambda u: "<p>Tuesday December 29, 2026</p>", D)
+        self.assertEqual((d["next_release"]["week"], d["next_release"]["at"][:10], d["next_release"]["official"]), ("2026-12-16", "2026-12-29", True))
+        self.assertNotIn("2026-12-28", d["calendar"])
+
+    def test_old_release_days_are_dropped(self):
+        self.assertEqual(B.official_days(date(2027, 2, 1), ["2026-12-28", "2027-01-15"], self.dead), [date(2027, 1, 15)])
+
+    def test_each_release_day_belongs_to_one_week(self):
+        for d, w in (("2026-12-18", "2026-12-09"), ("2026-12-24", "2026-12-16"), ("2026-12-28", "2026-12-16"), ("2026-12-30", "2026-12-16"), ("2026-12-31", "2026-12-23")):
+            self.assertEqual(B.release_week(date.fromisoformat(d)).isoformat(), w)
+
+    def test_same_notice_written_twice_waits(self):
+        old, one = build(), NOTE[NOTE.index("<p>"):NOTE.index("</p>") + 4]
+        for a, b in (("divested $7.2", "divested $7.3"), ("divested", "sold and divested")):
+            self.assertEqual(one.count(a), 1)
+            two = NOTE.replace(one, one + one.replace(a, b))
+            d = build(notes=two, old=old)
+            self.assertEqual((d["who"], d["notices"]["review"]), (old["who"], [{"date": "2026-11-18", "lost": 1}]))
+            first = build(notes=two)                                                          # never seen: neither is used, and the page says so
+            self.assertEqual([n["items"] for n in first["notices"]["items"]], [None, None])
+            both = build(notes=two, old=d, accept="two operations")                            # somebody confirms them
+            self.assertEqual([n["items"] for n in both["notices"]["items"]], [{"CO": -7200.0, "CA": 7300.0}] * 2)
+            again = build(notes=two, old=both)
+            self.assertEqual((again["who"], again["notices"]["review"]), (both["who"], []))
+
+    def test_other_lines_or_signs_on_the_same_date_are_two_operations(self):
+        p = page(acquired("20261104", "consumer loans", "5.0"), acquired("20261104", "cash assets", "5.0"))
+        self.assertEqual([n["items"] for n in build(notes=p)["notices"]["items"]], [{"CO": 5000.0}, {"CA": 5000.0}])
+        sold = ("20261104", DCB + "divested $5.0 billion in assets. The major asset item affected was the following: consumer loans, $5.0 billion.")
+        p = page(acquired("20261104", "consumer loans", "5.0"), sold)
+        self.assertEqual([n["items"] for n in build(notes=p)["notices"]["items"]], [{"CO": 5000.0}, {"CO": -5000.0}])
+
+
+def build_cal(fetcher, old, r=None):
+    return B.build(copy.deepcopy(r or W), NOTE, NOW, old, cal_fetcher=fetcher)
+
+
 if __name__ == "__main__":
     unittest.main()

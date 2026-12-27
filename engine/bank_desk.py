@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""US Bank Credit & Funding Desk (H.8) engine v1.2.
+"""US Bank Credit & Funding Desk (H.8) engine v1.3.
 
 Rules: docs/US_BANK_DESK_REGLAS.md. Standard library only. Context page: VOTE 0.
 
@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import usd_desk as U  # noqa: E402  calendar, CSV, GDP dates, percentiles and loss control, already audited
 from usd_desk import DeskError, ISO, NY, UTC, add_bd, at_ny, is_bd, pct_rank  # noqa: E402
 
-VERSION = "1.2"
+VERSION = "1.3"
 SCHEMA = "us-bank-desk-v1"
 START = "2015-01-07"
 NOTES_URL = "https://www.federalreserve.gov/releases/h8/h8notes.htm"
@@ -125,6 +125,7 @@ NUM = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?: (billion|million))?(?![\
 ITEM = re.compile(r"[;,\s]*(?:and )?([A-Za-z][A-Za-z ,'()&-]*?),?\s*([+-]?)\$" + NUM + r"(?=\s*(?:[;,.]| and |$))")
 LEFT = re.compile(r"[;,\s]*(?:and )?\$" + NUM + r" ([A-Za-z][A-Za-z ,'()&-]*?)(?=\s*;|\s*,? and \$|$)")
 OFF = 0.35                                                         # $ billions: the notices round each amount to 0.1
+SLIPS = {"8e82ccd4245f": "2026-09-30: assets +0.9, no liabilities, and the Fed wrote that the residual decreased"}   # read by hand
 
 
 def billions(amount, unit):
@@ -150,20 +151,27 @@ def read_list(text, rx=ITEM):
     return out
 
 
-def squares(p, assets, debts):
-    """The notice against itself: assets less liabilities must give the residual the Fed states."""
+def squares(p, assets, debts, slip=False):
+    """The notice against itself: assets less liabilities must give the residual the Fed states, with its direction."""
     total = sum(-a if "allowance" in n.lower() else a for n, a in assets) - sum(a for _, a in debts)
-    m = re.search(r"residual \(assets less liabilities\) (?:increased|decreased) \$" + NUM, p)
-    if m:                                                          # by size: on 30 Sep 2026 the Fed wrote the direction the other way round
-        return abs(abs(total) - billions(m[1], m[2])) <= OFF
+    m = re.search(r"residual \(assets less liabilities\) (increased|decreased) \$" + NUM, p)
+    if m:
+        want = billions(m[2], m[3])
+        if want <= OFF:                                            # as small as the rounding: its direction says nothing
+            return abs(abs(total) - want) <= OFF
+        return abs(total - want * (1 if (m[1] == "increased") != slip else -1)) <= OFF
     if abs(total) <= OFF:
         return True
-    m = re.search(r"(?:acquired|divested|increased) \$" + NUM, p)  # one side only: against the size of the operation
-    return bool(m) and abs(abs(total) - billions(m[1], m[2])) <= 0.15 * billions(m[1], m[2])
+    m = re.search(r"(acquired|divested|increased) \$" + NUM, p)    # no residual: only a list with one side, against the size and direction of the operation
+    if not m or (assets and debts):
+        return False
+    size = billions(m[2], m[3])
+    return abs((total if assets else -total) - size * (-1 if m[1] == "divested" else 1)) <= 0.15 * size
 
 
 def read_paragraph(p):
     """Items of one paragraph of the Fed, in $ millions and with sign. None if there is any doubt."""
+    slip = mark(p) in SLIPS
     p = re.sub(r"\([^()]*\$[^()]*\)", "", plain(p))               # details in brackets repeat an amount already given
     out = {}
 
@@ -177,7 +185,7 @@ def read_paragraph(p):
     m = re.search(r"reclassified (\S*\$.*?) to ((?:all )?other .*|commercial .*|consumer .*|real estate .*)", p)
     if m:
         moved = read_list(m[1], LEFT) + read_list(re.split(r"\.\s+The residual|\.\s+These|\.\s*$", m[2])[0])
-        if any(a < 0 for _, a in moved[len(read_list(m[1], LEFT)):]) or not squares(p, moved, []):
+        if any(a < 0 for _, a in moved[len(read_list(m[1], LEFT)):]) or not squares(p, moved, [], slip):
             return None
         return add(moved)
     side = {}
@@ -187,13 +195,13 @@ def read_paragraph(p):
         assets, debts = side.get("asset", []), side.get("liability", [])
         if "divested" in p and not any(a < 0 for _, a in assets + debts):
             assets, debts = [(n, -a) for n, a in assets], [(n, -a) for n, a in debts]
-        return add(assets + debts) if squares(p, assets, debts) else None
+        return add(assets + debts) if squares(p, assets, debts, slip) else None
     m = re.search(r"(acquired|divested) \$" + NUM + r" in loans \(([^)]*)\)", p)
     if m:
         return add([(m[4], billions(m[2], m[3]) * (1 if m[1] == "acquired" else -1))])
     moved = [(re.sub(r"^.*\d{4}, ", "", n), billions(a, u) * (1 if w == "increased" else -1)) for n, w, a, u in
              re.findall(r"(?:, | and |^)([A-Za-z][^$]*?) (?:are|is) estimated to have (increased|decreased) \$" + NUM, p)]
-    return add(moved) if moved and squares(p, moved, []) else None
+    return add(moved) if moved and squares(p, moved, [], slip) else None
 
 
 def written(p):
@@ -234,6 +242,21 @@ def parse_notes(page, since=START):
     if not out:
         raise DeskError("the page of notices has no notices")
     return sorted(out, key=lambda x: x["date"], reverse=True)
+
+
+def set_twins_aside(notes, known):
+    """Two notices of one date, from the same banks, with the same lines and signs: two operations, or one written twice?
+    Nobody can tell from the page, so neither is used, unless both (date, id) are already in the published file."""
+    kind = lambda n: (n["date"], n["who"], tuple(sorted((k, v > 0) for k, v in n["items"].items())))
+    groups = {}
+    for n in notes:
+        if n["items"]:
+            groups.setdefault(kind(n), []).append(n)
+    for g in groups.values():
+        if len(g) > 1 and any((n["date"], n["id"]) not in known for n in g):
+            for n in g:
+                n["items"] = None
+    return notes
 
 
 def merge_notices(prev, new):
@@ -332,13 +355,20 @@ def rule_release(wed):
     return d if is_bd(d) else add_bd(d, -1)
 
 
+def release_week(d):
+    """Wednesday that a release day belongs to: each week owns seven days, from its second Thursday to the Wednesday after."""
+    return d - timedelta(8 + (d.weekday() - 3) % 7)
+
+
 def official_days(today, saved, fetcher=None):
-    """Official release days. If the calendar does not answer, the last one that did."""
+    """Official release days, week by week: the new answer first, and what was already known for the weeks it leaves out."""
     try:
         days = U.parse_calendar((fetcher or U.curl)(CAL_URL % (today - timedelta(14), today + timedelta(28))))
     except (DeskError, OSError):
         days = []
-    return days or [date.fromisoformat(d) for d in saved]
+    have = {release_week(d) for d in days}
+    kept = [d for d in map(date.fromisoformat, saved) if release_week(d) not in have and d >= today - timedelta(21)]
+    return sorted(days + kept)
 
 
 def releases(as_of, today, fetcher=None, saved=(), official=None):
@@ -346,8 +376,7 @@ def releases(as_of, today, fetcher=None, saved=(), official=None):
         official = official_days(today, saved, fetcher)
     out, wed = [], as_of + timedelta(7)
     while wed <= today + timedelta(14):
-        # each week owns seven days of the calendar, from its Thursday to the Wednesday after
-        hit = [d for d in official if timedelta(8) <= d - wed < timedelta(15)]
+        hit = [d for d in official if release_week(d) == wed]
         out.append((wed, hit[0] if hit else rule_release(wed), bool(hit)))
         wed += timedelta(7)
     return out
@@ -512,7 +541,11 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     if old and old.get("as_of", "") > as_of:
         raise DeskError("source is older (%s) than the published file (%s)" % (as_of, old["as_of"]))
     today = now.astimezone(NY).date()
-    official = official_days(today, (old or {}).get("calendar", []), cal_fetcher)
+    saved = (old or {}).get("calendar")
+    if saved is None:                                              # a file from before v1.2 only kept the next release
+        nxt = (old or {}).get("next_release") or {}
+        saved = [datetime.fromisoformat(nxt["at"].replace("Z", "+00:00")).astimezone(NY).date().isoformat()] if nxt.get("official") else []
+    official = official_days(today, saved, cal_fetcher)
     (_, out_on, _), *rel = releases(date.fromisoformat(as_of) - timedelta(7), today, official=official)
     if now < at_ny(out_on, 16, 15):
         raise DeskError("the week of %s is not released until %s 16:15 New York" % (as_of, out_on))
@@ -525,6 +558,8 @@ def build(r, page, now, old=None, cal_fetcher=None, accept=None):
     prev = (old or {}).get("notices", {})
     try:
         notes, read_at = parse_notes(page) if page else None, now.astimezone(UTC).strftime(ISO)
+        if notes and not accept:                                   # accepting says that both are real
+            set_twins_aside(notes, {(n["date"], n.get("id")) for n in prev.get("items", []) if n["items"]})
     except (DeskError, ValueError):
         notes = None
     review, notice_log = prev.get("review", []), prev.get("log", [])
