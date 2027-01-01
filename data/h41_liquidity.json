@@ -1,6 +1,6 @@
 {
   "schema": "g8-h41-liquidity-v1",
-  "generated_at": "2026-12-31T22:01:26Z",
+  "generated_at": "2027-01-01T22:00:46Z",
   "as_of": "2026-12-30",
   "source": "FRED",
   "series": {
@@ -2109,10 +2109,6 @@
     "RRPONTTLD": {
       "id": "RRPONTTLD",
       "observations": [
-        {
-          "date": "2021-12-30",
-          "value": 1696.476
-        },
         {
           "date": "2021-12-31",
           "value": 1904.582
@@ -7103,7 +7099,7 @@
         }
       ],
       "last_date": "2026-12-31",
-      "n": 1248
+      "n": 1247
     },
     "WRESBAL": {
       "id": "WRESBAL",
@@ -11312,10 +11308,6 @@
     "SOFR": {
       "id": "SOFR",
       "observations": [
-        {
-          "date": "2021-12-30",
-          "value": 0.05
-        },
         {
           "date": "2021-12-31",
           "value": 0.05
@@ -16302,15 +16294,11 @@
         }
       ],
       "last_date": "2026-12-30",
-      "n": 1247
+      "n": 1246
     },
     "IORB": {
       "id": "IORB",
       "observations": [
-        {
-          "date": "2021-12-30",
-          "value": 0.15
-        },
         {
           "date": "2021-12-31",
           "value": 0.15
@@ -23637,7 +23625,7 @@
         }
       ],
       "last_date": "2027-01-04",
-      "n": 1832
+      "n": 1831
     },
     "WMTSECL1": {
       "id": "WMTSECL1",
